@@ -66,7 +66,7 @@ export interface DofolloFixes {
 export interface DofolloApiPayload {
   site_id: string;
   generated_at: string;
-  fixes: (SchemaFix | TitleFix | H1Fix | LinkFix | AltTextFix | BrokenLinkFix)[];
+  fixes: DofolloFixes;
   total: number;
 }
 
@@ -85,7 +85,7 @@ export type GenericFix = SchemaFix | TitleFix | H1Fix | LinkFix | AltTextFix | B
 export interface DofolloSiteFixes {
   siteId: string;
   generatedAt: string;
-  fixes: GenericFix[];
+  fixes: DofolloFixes;
 }
 
 export interface DofolloClientOptions {

@@ -15,8 +15,9 @@ var DofolloClient = class {
     this.siteId = options.siteId;
     this.apiKey = options.apiKey;
     this.apiUrl = normalizeApiUrl(options.apiUrl ?? "https://api.dofollo.ai");
-    this.cacheTtl = options.cacheTtl ?? 300;
+    this.cacheTtl = options.cacheTtl !== void 0 ? options.cacheTtl : 300;
     this.fetcher = options.fetcher ?? fetch;
+    this.onUnauthorized = options.onUnauthorized;
   }
   async getFixes() {
     const siteFixes = await this.fetchFixes();
@@ -26,13 +27,24 @@ var DofolloClient = class {
     return siteFixes;
   }
   async getFixesForPage(pageUrl) {
-    const data = await this.getFixes();
-    const allFixes = data?.fixes ?? [];
-    const filtered = allFixes.filter((f) => f.page_url === pageUrl);
-    if (filtered.length > 0) {
-      void this.confirmApplied(this.flattenFixes(normalizeFixesShape(filtered)));
+    const allFixes = await this.getFixes();
+    if (!allFixes) {
+      return createEmptyFixes();
     }
-    return normalizeFixesShape(filtered);
+    const fixes = allFixes.fixes;
+    const filtered = {
+      h1: fixes.h1.filter((f) => f.page_url === pageUrl),
+      titles: fixes.titles.filter((f) => f.page_url === pageUrl),
+      alt_text: fixes.alt_text.filter((f) => f.page_url === pageUrl),
+      links: fixes.links.filter((f) => f.page_url === pageUrl),
+      broken_links: fixes.broken_links.filter((f) => f.page_url === pageUrl),
+      schema: fixes.schema.filter((f) => f.page_url === pageUrl)
+    };
+    const flattened = this.flattenFixes(filtered);
+    if (flattened.length > 0) {
+      void this.confirmApplied(flattened);
+    }
+    return filtered;
   }
   async getSchema(pageUrl) {
     return (await this.getFixesForPage(pageUrl)).schema;
@@ -68,6 +80,9 @@ var DofolloClient = class {
         }
       });
       if (!response.ok) {
+        if (response.status === 401) {
+          this.onUnauthorized?.();
+        }
         return null;
       }
       const payload = await response.json();
@@ -91,7 +106,7 @@ var DofolloClient = class {
   async confirmApplied(fixes) {
     if (!fixes.length) return;
     try {
-      await this.fetcher(
+      const response = await this.fetcher(
         `${this.apiUrl}/api/public/v1/sites/${encodeURIComponent(this.siteId)}/fixes/applied`,
         {
           method: "POST",
@@ -104,6 +119,9 @@ var DofolloClient = class {
           })
         }
       );
+      if (response.status === 401) {
+        this.onUnauthorized?.();
+      }
     } catch {
     }
   }
@@ -122,7 +140,7 @@ var DofolloClient = class {
   }
   buildEndpoint(pageUrl) {
     const url = new URL(
-      `/api/public/v1/sites/${encodeURIComponent(this.siteId)}/fixes/pending`,
+      `/api/public/v1/sites/${encodeURIComponent(this.siteId)}/fixes`,
       this.apiUrl
     );
     if (pageUrl) {

@@ -14,7 +14,7 @@ import type {
   SchemaFix,
   TitleFix,
 } from "./types";
-import { createEmptyFixes, normalizeFixesShape } from "./types";
+import { createEmptyFixes } from "./types";
 
 export class DofolloClient {
   private readonly siteId: string;
@@ -29,7 +29,7 @@ export class DofolloClient {
     this.siteId = options.siteId;
     this.apiKey = options.apiKey;
     this.apiUrl = normalizeApiUrl(options.apiUrl ?? "https://api.dofollo.ai");
-    this.cacheTtl = options.cacheTtl ?? 300;
+    this.cacheTtl = options.cacheTtl !== undefined ? options.cacheTtl : 300;
     this.fetcher = options.fetcher ?? fetch;
     this.onUnauthorized = options.onUnauthorized;
   }
@@ -45,15 +45,29 @@ export class DofolloClient {
   }
 
   async getFixesForPage(pageUrl: string): Promise<DofolloFixes> {
-    const data = await this.getFixes();
-    const allFixes = data?.fixes ?? [];
-    const filtered = allFixes.filter((f) => f.page_url === pageUrl);
+    const allFixes = await this.getFixes();
 
-    if (filtered.length > 0) {
-      void this.confirmApplied(this.flattenFixes(normalizeFixesShape(filtered)));
+    if (!allFixes) {
+      return createEmptyFixes();
     }
 
-    return normalizeFixesShape(filtered);
+    const fixes = allFixes.fixes;
+    const filtered: DofolloFixes = {
+      h1: fixes.h1.filter((f) => f.page_url === pageUrl),
+      titles: fixes.titles.filter((f) => f.page_url === pageUrl),
+      alt_text: fixes.alt_text.filter((f) => f.page_url === pageUrl),
+      links: fixes.links.filter((f) => f.page_url === pageUrl),
+      broken_links: fixes.broken_links.filter((f) => f.page_url === pageUrl),
+      schema: fixes.schema.filter((f) => f.page_url === pageUrl),
+    };
+
+    const flattened = this.flattenFixes(filtered);
+
+    if (flattened.length > 0) {
+      void this.confirmApplied(flattened);
+    }
+
+    return filtered;
   }
 
   async getSchema(pageUrl: string): Promise<SchemaFix[]> {
@@ -171,7 +185,7 @@ export class DofolloClient {
 
   private buildEndpoint(pageUrl?: string): string {
     const url = new URL(
-      `/api/public/v1/sites/${encodeURIComponent(this.siteId)}/fixes/pending`,
+      `/api/public/v1/sites/${encodeURIComponent(this.siteId)}/fixes`,
       this.apiUrl,
     );
 

@@ -61,7 +61,7 @@ interface DofolloFixes {
 interface DofolloApiPayload {
     site_id: string;
     generated_at: string;
-    fixes: (SchemaFix | TitleFix | H1Fix | LinkFix | AltTextFix | BrokenLinkFix)[];
+    fixes: DofolloFixes;
     total: number;
 }
 interface Fix {
@@ -76,7 +76,7 @@ type GenericFix = SchemaFix | TitleFix | H1Fix | LinkFix | AltTextFix | BrokenLi
 interface DofolloSiteFixes {
     siteId: string;
     generatedAt: string;
-    fixes: GenericFix[];
+    fixes: DofolloFixes;
 }
 interface DofolloClientOptions {
     siteId: string;
@@ -84,6 +84,7 @@ interface DofolloClientOptions {
     apiUrl?: string;
     cacheTtl?: number;
     fetcher?: typeof fetch;
+    onUnauthorized?: () => void;
 }
 interface DofolloCacheEntry<T> {
     data: T;
@@ -110,6 +111,7 @@ declare class DofolloClient {
     private readonly apiUrl;
     private readonly cacheTtl;
     private readonly fetcher;
+    private readonly onUnauthorized?;
     private readonly cache;
     constructor(options: DofolloClientOptions);
     getFixes(): Promise<DofolloSiteFixes | null>;

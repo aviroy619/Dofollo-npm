@@ -1,5 +1,5 @@
-import { D as DofolloClient, T as TitleFix, a as DofolloMetadataResult, b as DofolloFixes$1, A as ApplyContentFixOptions, L as LinkFix } from './middleware-Fk8pCozL.mjs';
-export { c as AltTextFix, B as BrokenLinkFix, d as DofolloApiPayload, e as DofolloApiResponse, f as DofolloCacheEntry, g as DofolloClientOptions, h as DofolloRedirectMatch, i as DofolloRedirectMiddlewareOptions, j as DofolloSiteFixes, G as GenericFix, H as H1Fix, S as SchemaFix, k as createDofolloRedirectMiddleware, l as createEmptyFixes, n as normalizeFixesShape, r as resolveDofolloRedirect } from './middleware-Fk8pCozL.mjs';
+import { D as DofolloClient, T as TitleFix, a as DofolloMetadataResult, b as DofolloFixes$1, A as ApplyContentFixOptions, L as LinkFix } from './middleware-ZrwNkd30.mjs';
+export { c as AltTextFix, B as BrokenLinkFix, d as DofolloApiPayload, e as DofolloApiResponse, f as DofolloCacheEntry, g as DofolloClientOptions, h as DofolloRedirectMatch, i as DofolloRedirectMiddlewareOptions, j as DofolloSiteFixes, G as GenericFix, H as H1Fix, S as SchemaFix, k as createDofolloRedirectMiddleware, l as createEmptyFixes, n as normalizeFixesShape, r as resolveDofolloRedirect } from './middleware-ZrwNkd30.mjs';
 import { JSX, ReactElement } from 'react';
 import 'next/server';
 

@@ -1,6 +1,6 @@
 {
   "name": "@dofollo/nextjs",
-  "version": "1.2.1",
+  "version": "1.2.5",
   "description": "Apply Dofollo SEO fixes to your Next.js site automatically",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
