@@ -2,7 +2,7 @@ import {
   createDofolloRedirectMiddleware,
   createRedirectMiddleware,
   resolveDofolloRedirect
-} from "./chunk-E6NJKEOI.mjs";
+} from "./chunk-M55EZKJZ.mjs";
 export {
   createDofolloRedirectMiddleware,
   createRedirectMiddleware,

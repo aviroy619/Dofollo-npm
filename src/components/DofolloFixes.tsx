@@ -4,7 +4,7 @@ import type { DofolloClient } from "../client";
 import { applyContentFixes } from "../utils";
 
 export interface DofolloFixesProps {
-  client: Pick<DofolloClient, "getFixesForPage" | "confirmApplied">;
+  client: Pick<DofolloClient, "getFixesForPage" | "confirmApplied"> & Partial<Pick<DofolloClient, "confirmSkipped">>;
   pageUrl: string;
   html: string;
   as?: keyof JSX.IntrinsicElements;
@@ -27,6 +27,7 @@ export async function DofolloFixes({
     onApplied: (applied) => {
       void client.confirmApplied(applied);
     },
+    onSkipped: (skipped) => { void client.confirmSkipped?.(skipped); },
   });
   const Wrapper = as;
 

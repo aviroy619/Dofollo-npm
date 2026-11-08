@@ -1,14 +1,14 @@
 import { NextMiddleware } from 'next/server';
 import * as next from 'next';
 
-interface SchemaFix {
+interface SchemaFix extends Fix {
     id: string;
     type: string;
     page_url: string;
     schema_markup: Record<string, unknown>;
     published_at: string;
 }
-interface TitleFix {
+interface TitleFix extends Fix {
     id: string;
     type: string;
     page_url: string;
@@ -16,7 +16,7 @@ interface TitleFix {
     new_title: string;
     published_at: string;
 }
-interface H1Fix {
+interface H1Fix extends Fix {
     id: string;
     type: string;
     page_url: string;
@@ -24,7 +24,11 @@ interface H1Fix {
     new_h1: string;
     published_at: string;
 }
-interface LinkFix {
+interface LinkFix extends Fix {
+    operation?: string;
+    target_href?: string;
+    rel?: string;
+    no_follow?: boolean;
     id: string;
     type: string;
     page_url: string;
@@ -33,7 +37,7 @@ interface LinkFix {
     context: string;
     published_at: string;
 }
-interface AltTextFix {
+interface AltTextFix extends Fix {
     id: string;
     type: string;
     page_url: string;
@@ -42,7 +46,9 @@ interface AltTextFix {
     new_alt: string;
     published_at: string;
 }
-interface BrokenLinkFix {
+interface BrokenLinkFix extends Fix {
+    action_type?: string;
+    element_type?: string;
     id: string;
     type: string;
     page_url: string;
@@ -86,6 +92,13 @@ interface DofolloApiPayload {
 interface Fix {
     id: string;
     type: string;
+    source?: "pending" | "published";
+    pending_delivery?: boolean;
+    status?: string;
+    applied_at?: string;
+}
+interface SkippedFix extends Fix {
+    reason: string;
 }
 /** @deprecated Use factory helpers instead of decoding API responses. */
 interface DofolloApiResponse<T> {
@@ -120,6 +133,7 @@ interface ApplyContentFixOptions {
     debug?: boolean;
     baseUrl?: string;
     onApplied?: (fixes: Fix[]) => void;
+    onSkipped?: (fixes: SkippedFix[]) => void;
 }
 /** @deprecated Use Next Metadata. */
 type DofolloMetadataResult = next.Metadata;
@@ -144,10 +158,14 @@ declare class DofolloClient {
     private readonly debug;
     private readonly onUnauthorized?;
     private latest;
+    private readonly validators;
     constructor(options: DofolloClientOptions);
     private endpoint;
+    private deliveryKey;
     private log;
     private heartbeat;
+    private read;
+    private readPending;
     getFixes(): Promise<DofolloSiteFixes | null>;
     /** Cache-only: middleware never fetches or confirms. */
     getCachedFixes(): DofolloSiteFixes | null;
@@ -158,8 +176,12 @@ declare class DofolloClient {
     getLinks(path: string): Promise<LinkFix[]>;
     getAltText(path: string): Promise<AltTextFix[]>;
     getBrokenLinks(path: string): Promise<BrokenLinkFix[]>;
-    /** Enqueue only fixes actually emitted by a renderer. Never call from middleware. */
+    private queue;
+    private schedule;
+    /** Enqueue only emitted fixes. Reads and middleware never call this. */
     confirmApplied(fixes: Fix[]): Promise<void>;
+    /** Page-render misses only. Debounced and attempted at most once per ID/process. */
+    confirmSkipped(fixes: SkippedFix[]): Promise<void>;
 }
 
 interface DofolloRedirectMiddlewareOptions {
@@ -172,4 +194,4 @@ declare function createDofolloRedirectMiddleware(client: Pick<DofolloClient, "ge
 /** The caller supplies a cached map, refreshed outside middleware. No reads or confirmations. */
 declare function createRedirectMiddleware(redirects: Readonly<Record<string, string>>, options?: DofolloRedirectMiddlewareOptions): NextMiddleware;
 
-export { type ApplyContentFixOptions as A, type BrokenLinkFix as B, DofolloClient as D, type ExternalLinkFix as E, type Fix as F, type GenericFix as G, type H1Fix as H, type LinkFix as L, type MetadataFix as M, type SchemaFix as S, type TitleFix as T, type DofolloMetadataResult as a, type DofolloFixes as b, type DofolloClientOptions as c, type AltTextFix as d, type DofolloApiPayload as e, type DofolloApiResponse as f, type DofolloCacheEntry as g, type DofolloRedirectMatch as h, type DofolloRedirectMiddlewareOptions as i, type DofolloSiteFixes as j, createDofolloRedirectMiddleware as k, createEmptyFixes as l, createRedirectMiddleware as m, normalizeFixesShape as n, resolveDofolloRedirect as r };
+export { type ApplyContentFixOptions as A, type BrokenLinkFix as B, DofolloClient as D, type ExternalLinkFix as E, type Fix as F, type GenericFix as G, type H1Fix as H, type LinkFix as L, type MetadataFix as M, type SchemaFix as S, type TitleFix as T, type DofolloMetadataResult as a, type DofolloFixes as b, type DofolloClientOptions as c, type AltTextFix as d, type DofolloApiPayload as e, type DofolloApiResponse as f, type DofolloCacheEntry as g, type DofolloRedirectMatch as h, type DofolloRedirectMiddlewareOptions as i, type DofolloSiteFixes as j, type SkippedFix as k, createDofolloRedirectMiddleware as l, createEmptyFixes as m, createRedirectMiddleware as n, normalizeFixesShape as o, resolveDofolloRedirect as r };

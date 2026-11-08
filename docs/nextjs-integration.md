@@ -29,7 +29,7 @@ export default async function BlogPage({ params }: { params: Promise<{ slug: str
   const path = `/blog/${encodeURIComponent(slug)}`;
   const seo = await rmr.getPageSeo(path);
   const html = await rmr.applyContentFixes(path, await loadTrustedArticleHTML(slug));
-  if (seo.h1 && seo.h1Fix) rmr.confirm([seo.h1Fix]);
+  if (seo.h1) await rmr.markApplied(path, 'h1');
   return <>
     <h1>{seo.h1 ?? 'Article'}</h1>
     <rmr.RmrJsonLd path={path} />
@@ -39,6 +39,65 @@ export default async function BlogPage({ params }: { params: Promise<{ slug: str
 ```
 
 The HTML helper edits only its HTML argument; React headings outside that string must use `seo.h1`. If your HTML already includes its H1, render the corrected HTML and omit a second heading. Reading SEO data alone never confirms the H1.
+
+## Approved fixes and delivery (2.1.0)
+
+Fixes approved in the RankMeRabbit console are picked up automatically; the package confirms delivery so they show as published.
+
+Every server read combines the published aggregate with every page of
+`GET /api/public/v1/sites/:site_id/fixes/pending?limit=100&offset=N`. Both use the
+same tagged Next cache and per-endpoint ETag/304 validators. IDs are deduplicated
+across all pages/feeds, with published fields winning duplicate IDs. Newly
+approved IDs are considered before older published IDs when choosing a title/H1.
+An unavailable feed fails open without discarding usable fixes from the other.
+
+Pending mapping follows the Go public bulk service:
+
+| Pending field/type | Renderer field/behavior |
+| --- | --- |
+| `title.new_value` | `new_title` |
+| `h1.new_value` | `new_h1`; omitted `current_h1` stays unknown/empty, so HTML requires exactly one H1 unless current text was supplied |
+| `alt_text.image_src`, `new_value` | `image_url`, `new_alt`; indexed child ID preserved |
+| `schema.schema_markup` | JSON-LD object; duplicate published/pending schema IDs emitted once |
+| `link` / `internal_link` / `orphan_link` | Internal-link renderer; `link` confirms as `internal_link`, while `orphan_link` keeps its delivery type |
+| `new_value`, `target_href`, `anchor_text`, `context` | Target URL, existing href for link operations, anchor text and occurrence selection |
+| `operation`, `rel`, `no_follow` | `insert`, `remove`, `set_rel`; desired link attributes retained |
+| `broken_link.broken_url`, `new_value`, `action_type`, `element_type` | Broken URL, replacement URL, action and target metadata |
+| `id`, `status`, `page_url` | Original delivery identity, known applied-state suppression and normalized page scoping |
+
+The pending service does not normally send `current_title`, `current_h1`, or
+`current_alt`; these are not inferred. If supplied, they are preserved. Optional
+`quality_tier` / `donor_applied_link_count` are scoring telemetry and do not affect
+rendering. Unknown types, unsupported operations and malformed/missing required
+fields are omitted with a debug reason, without inventing confirmations or skips.
+
+Reads and middleware never report delivery. `withSeo`, `RmrJsonLd`, matching
+`RmrImage`, and successful HTML application enqueue only their emitted fix IDs.
+The applied body is exactly `{fixes:[{id,type}]}`. For a React H1 template:
+
+```tsx
+const seo = await rmr.getPageSeo(path);
+if (seo.h1) await rmr.markApplied(path, 'h1');
+return <h1>{seo.h1 ?? 'Fallback'}</h1>;
+```
+
+Call `markApplied` only after choosing the RMR value for rendering. It reuses
+the preceding page read instead of fetching a possibly newer fix to confirm.
+`rmr.confirm([seo.h1Fix])` remains the explicit exact-ID alternative.
+
+Only a rendered page's HTML scan can report absent H1/image/anchor targets.
+`/fixes/skipped` receives `{fixes:[{id,type,reason}]}`, debounced ten seconds and
+attempted once per ID/process. A queued skip is cancelled if that ID is applied
+elsewhere in the render. Reading another page, metadata-only rendering, unsafe
+targets, superseded fixes, and unrelated individual image components do not prove
+a missing page target and never trigger a skip. Use the complete HTML for the
+targets assessed; when the H1 is outside the body HTML, explicitly mark the H1
+render before the debounce expires. Applied and skipped batches are best-effort
+and can be interrupted by process termination or serverless suspension.
+
+With `debug: true`, acknowledged pending deliveries log
+`pending fix <id> applied+confirmed`; acknowledged misses log
+`pending fix <id> skipped: <reason>`.
 
 Layouts have no reliable built-in current pathname. Resolve it from parameters your layout owns, or render JSON-LD in the leaf page:
 
@@ -116,7 +175,7 @@ export async function getServerSideProps(context) {
   const path = context.resolvedUrl;
   const seo = await rmr.getServerSideSeo(path, { title: 'Application title' });
   const html = await rmr.applyContentFixes(path, await loadTrustedHTML(path));
-  if (seo.h1 && seo.h1Fix) rmr.confirm([seo.h1Fix]);
+  if (seo.h1) await rmr.markApplied(path, 'h1');
   return { props: { metadata: seo.metadata, h1: seo.h1 ?? 'Application heading', html } };
 }
 export default function Page({ metadata, h1, html }) {
@@ -134,4 +193,4 @@ The Go API has dedicated fixes for title/H1/schema/links/alt/broken/external lin
 
 ## Release preparation still required
 
-No installs, builds, tests, formatters, commits, pushes or publishing were run. Regenerate the root lockfile and `dist` using the authorized release workflow before publishing; the checked-in v1 artifacts do not represent the new source. Publish `@rankmerabbit/next@2.0.0`, publish the alias from `compat/dofollo-nextjs`, and set the npm registry deprecation message separately. Tests are provided as source in `tests/connector.test.ts`.
+No installs, builds, tests, formatters, commits, pushes or publishing were run for the 2.1.0 change. Root lockfile version metadata was patched without changing dependencies; `dist` was not regenerated. Build and validate release artifacts through an authorized workflow before publishing `@rankmerabbit/next@2.1.0` and its alias from `compat/dofollo-nextjs`. Set registry deprecation separately. Specifications include `tests/pending.test.ts` alongside the existing connector and middleware tests.

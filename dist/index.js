@@ -74,7 +74,7 @@ function normalizeFixesShape(fixes) {
       schema: fixes.filter((f) => f.type === "schema"),
       titles: fixes.filter((f) => f.type === "title"),
       h1: fixes.filter((f) => f.type === "h1"),
-      links: fixes.filter((f) => f.type === "link" || f.type === "internal_link"),
+      links: fixes.filter((f) => f.type === "link" || f.type === "internal_link" || f.type === "orphan_link"),
       alt_text: fixes.filter((f) => f.type === "alt_text"),
       broken_links: fixes.filter((f) => f.type === "broken_link")
     };
@@ -144,6 +144,9 @@ function imageMatchScore(src, target, baseUrl) {
     return 0;
   }
 }
+function imageMatches(src, target, baseUrl) {
+  return imageMatchScore(src, target, baseUrl) > 0;
+}
 function findImageFix(src, fixes, baseUrl) {
   return fixes.find((f) => imageMatchScore(src, f.image_url, baseUrl) === 2) ?? fixes.find((f) => imageMatchScore(src, f.image_url, baseUrl) === 1);
 }
@@ -151,13 +154,91 @@ function safeHref(value) {
   return !!value && !/^[\s\u0000-\u001f]*(?:javascript|data|vbscript):/i.test(value) && /^(https?:\/\/|\/(?!\/)|#|mailto:|tel:)/i.test(value);
 }
 
+// src/pending.ts
+function isRecord(value) {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+var string = (value) => typeof value === "string" ? value : "";
+function deliveryType(type) {
+  if (type === "link" || type === "links") return "internal_link";
+  if (type === "titles") return "title";
+  if (type === "broken_links") return "broken_link";
+  if (type === "external_links") return "external_link";
+  return type;
+}
+function mapPendingFix(value, unmapped) {
+  if (!isRecord(value)) return null;
+  const id = string(value.id), page_url = string(value.page_url), type = deliveryType(string(value.type));
+  const reject = (reason) => {
+    unmapped?.(id, reason);
+    return null;
+  };
+  if (!id || !page_url || !type) return reject("missing id, type or page_url");
+  const base = { id, type, page_url, source: "pending", pending_delivery: true, status: string(value.status) || "approved", published_at: string(value.published_at) };
+  const newValue = string(value.new_value);
+  switch (type) {
+    case "title":
+      if (!newValue) return reject("title has no new_value");
+      return { ...base, current_title: string(value.current_title), new_title: newValue };
+    case "h1":
+      if (!newValue) return reject("h1 has no new_value");
+      return { ...base, current_h1: string(value.current_h1), new_h1: newValue };
+    case "alt_text": {
+      if (typeof value.new_value !== "string") return reject("alt_text has no new_value");
+      const image_url = string(value.image_src) || string(value.image_url);
+      if (!image_url) return reject("alt_text has no image_src/image_url");
+      return { ...base, image_url, current_alt: string(value.current_alt), new_alt: newValue };
+    }
+    case "schema":
+      if (!isRecord(value.schema_markup)) return reject("schema_markup is not an object");
+      return { ...base, schema_markup: value.schema_markup };
+    case "internal_link":
+    case "orphan_link": {
+      const target_url = newValue || string(value.target_url) || string(value.target_href);
+      const anchor_text = string(value.anchor_text), operation = string(value.operation) || "insert";
+      if (!target_url || operation === "insert" && !anchor_text) return reject("link is missing target URL or anchor_text");
+      if (!["insert", "remove", "set_rel"].includes(operation)) return reject(`unsupported link operation: ${operation}`);
+      return { ...base, target_url, target_href: string(value.target_href) || target_url, anchor_text, context: string(value.context), operation, rel: string(value.rel), no_follow: typeof value.no_follow === "boolean" ? value.no_follow : void 0 };
+    }
+    case "broken_link":
+      if (!string(value.broken_url)) return reject("broken_link has no broken_url");
+      return { ...base, broken_url: string(value.broken_url), new_url: newValue, action_type: string(value.action_type), anchor_text: string(value.anchor_text), element_type: string(value.element_type) };
+    case "external_link":
+      if (!string(value.link_url)) return reject("external_link has no link_url");
+      return { ...base, link_url: string(value.link_url), action_type: string(value.action_type) };
+    default:
+      return reject(`unsupported pending type: ${type}`);
+  }
+}
+function mergeDeliveryFixes(published, pending) {
+  const buckets = Object.entries(published);
+  const types = { titles: "title", h1: "h1", schema: "schema", links: "internal_link", alt_text: "alt_text", broken_links: "broken_link", external_links: "external_link" };
+  const pendingIds = new Set(pending.map((f) => f.id));
+  const seen = /* @__PURE__ */ new Set(), result = [];
+  for (const [bucket, entries] of buckets) for (const fix of entries ?? []) {
+    if (fix.id && seen.has(fix.id)) continue;
+    if (fix.id) seen.add(fix.id);
+    result.push({ ...fix, type: deliveryType(fix.type || types[bucket] || bucket), source: "published", pending_delivery: pendingIds.has(fix.id) });
+  }
+  for (const fix of pending) {
+    if (seen.has(fix.id)) continue;
+    seen.add(fix.id);
+    result.push(fix);
+  }
+  result.sort((a, b) => Number(pendingIds.has(b.id)) - Number(pendingIds.has(a.id)));
+  return normalizeFixesShape(result);
+}
+
 // src/client.ts
 var processState = globalThis;
-var shared = processState.__rankMeRabbitNextV2 ??= { queues: /* @__PURE__ */ new Map(), heartbeats: /* @__PURE__ */ new Set() };
-var { queues, heartbeats } = shared;
+var shared = processState.__rankMeRabbitNextV21 ??= { applied: /* @__PURE__ */ new Map(), skipped: /* @__PURE__ */ new Map(), heartbeats: /* @__PURE__ */ new Set() };
+var alreadyApplied = (fix) => !!fix.applied_at || fix.status === "applied";
 var DofolloClient = class {
   constructor(options) {
     this.latest = null;
+    // Validators are endpoint-specific, including every pending offset. They are
+    // used only to recover 304 bodies, never as a second TTL cache over Next tags.
+    this.validators = /* @__PURE__ */ new Map();
     this.siteId = options.siteId || process.env.RMR_SITE_ID || process.env.DOFOLLO_SITE_ID || "";
     this.apiKey = options.apiKey || process.env.RMR_API_KEY || process.env.DOFOLLO_API_KEY || "";
     this.apiUrl = (options.apiUrl ?? "https://api.rankmerabbit.com").replace(/\/$/, "");
@@ -169,18 +250,77 @@ var DofolloClient = class {
   endpoint(suffix) {
     return `${this.apiUrl}/api/public/v1/sites/${encodeURIComponent(this.siteId)}${suffix}`;
   }
+  deliveryKey() {
+    return JSON.stringify([this.endpoint(""), this.apiKey]);
+  }
   log(reason, error) {
     if (this.debug) console.debug("[RMR]", reason, error ?? "");
   }
   async heartbeat() {
-    const key = this.endpoint("") + this.apiKey;
-    if (heartbeats.has(key)) return;
-    heartbeats.add(key);
+    const key = this.deliveryKey();
+    if (shared.heartbeats.has(key)) return;
+    shared.heartbeats.add(key);
     try {
-      await this.fetcher(this.endpoint("/connector/heartbeat"), { method: "POST", headers: { "X-RankMeRabbit-API-Key": this.apiKey, "Content-Type": "application/json" }, body: JSON.stringify({ package: "@rankmerabbit/next", version: "2.0.0", framework: "nextjs" }), cache: "no-store" });
+      await this.fetcher(this.endpoint("/connector/heartbeat"), { method: "POST", headers: { "X-RankMeRabbit-API-Key": this.apiKey, "Content-Type": "application/json" }, body: JSON.stringify({ package: "@rankmerabbit/next", version: "2.1.0", framework: "nextjs" }), cache: "no-store" });
     } catch (error) {
       this.log("heartbeat failed", error);
     }
+  }
+  async read(suffix) {
+    const endpoint = this.endpoint(suffix), previous = this.validators.get(endpoint);
+    const headers = { "X-RankMeRabbit-API-Key": this.apiKey };
+    if (previous?.etag) headers["If-None-Match"] = previous.etag;
+    try {
+      const response = await this.fetcher(endpoint, { headers, next: { tags: ["rmr-fixes"], revalidate: this.revalidate } });
+      if (response.status === 304) {
+        if (!previous) this.log(`304 without cached body: ${suffix}`);
+        return previous?.payload ?? null;
+      }
+      if (!response.ok) {
+        if (response.status === 401) this.onUnauthorized?.();
+        this.log(`fix read returned ${response.status}: ${suffix}`);
+        return null;
+      }
+      const raw = await response.json();
+      if (!isRecord(raw) || raw.success === false) {
+        this.log(`invalid fixes payload: ${suffix}`);
+        return null;
+      }
+      const payload = isRecord(raw.data) ? raw.data : raw;
+      this.validators.set(endpoint, { etag: response.headers.get("ETag") ?? void 0, payload });
+      return payload;
+    } catch (error) {
+      this.log(`fix read failed: ${suffix}`, error);
+      return null;
+    }
+  }
+  async readPending() {
+    const fixes = [];
+    let available = false, siteId = "", generatedAt = "";
+    const pageIds = /* @__PURE__ */ new Set();
+    for (let offset = 0; ; offset += 100) {
+      const payload = await this.read(`/fixes/pending?limit=100&offset=${offset}`);
+      if (!payload || !Array.isArray(payload.fixes)) {
+        this.log("pending page unavailable", offset);
+        break;
+      }
+      available = true;
+      if (typeof payload.site_id === "string") siteId = payload.site_id;
+      if (typeof payload.polled_at === "string") generatedAt = payload.polled_at;
+      const items = payload.fixes;
+      const pageId = JSON.stringify(items.map((item) => isRecord(item) ? item.id : null));
+      if (items.length >= 100 && pageIds.has(pageId)) {
+        this.log("pending pagination did not advance", offset);
+        break;
+      }
+      pageIds.add(pageId);
+      for (const item of items) {
+        const fix = mapPendingFix(item, (id, reason) => this.log(`pending fix ${id} not mapped: ${reason}`));
+        if (fix) fixes.push(fix);
+      }
+      if (items.length < 100) break;
+    }
+    return { fixes, available, siteId, generatedAt };
   }
   async getFixes() {
     if (!this.siteId || !this.apiKey) {
@@ -189,25 +329,16 @@ var DofolloClient = class {
     }
     void this.heartbeat();
     try {
-      const response = await this.fetcher(this.endpoint("/fixes"), {
-        headers: { "X-RankMeRabbit-API-Key": this.apiKey },
-        next: { tags: ["rmr-fixes"], revalidate: this.revalidate }
-      });
-      if (!response.ok) {
-        if (response.status === 401) this.onUnauthorized?.();
-        this.log(`fix read returned ${response.status}`);
-        return null;
-      }
-      const raw = await response.json();
-      const payload = raw.data ?? raw;
-      if (!payload.fixes || raw.success === false) {
-        this.log("invalid fixes payload");
-        return null;
-      }
-      const fixes = normalizeFixesShape(payload.fixes);
-      const types = { titles: "title", h1: "h1", schema: "schema", links: "internal_link", alt_text: "alt_text", broken_links: "broken_link", external_links: "external_link" };
-      for (const [bucket, entries] of Object.entries(fixes)) for (const fix of entries ?? []) fix.type ||= types[bucket] ?? bucket;
-      this.latest = { siteId: payload.site_id, generatedAt: payload.generated_at, fixes };
+      const [published, pending] = await Promise.all([this.read("/fixes"), this.readPending()]);
+      const publishedValue = published?.fixes;
+      const validPublished = isRecord(publishedValue) || Array.isArray(publishedValue);
+      if (!validPublished && !pending.available) return null;
+      const publishedFixes = validPublished ? normalizeFixesShape(publishedValue) : createEmptyFixes();
+      this.latest = {
+        siteId: typeof published?.site_id === "string" ? published.site_id : pending.siteId || this.siteId,
+        generatedAt: typeof published?.generated_at === "string" ? published.generated_at : pending.generatedAt || (/* @__PURE__ */ new Date()).toISOString(),
+        fixes: mergeDeliveryFixes(publishedFixes, pending.fixes)
+      };
       return this.latest;
     } catch (error) {
       this.log("fix read failed", error);
@@ -225,7 +356,7 @@ var DofolloClient = class {
     const buckets = Object.entries(all.fixes);
     return Object.fromEntries(buckets.map(([key, fixes]) => [key, (fixes ?? []).filter((f) => {
       const match = urlsMatch(f.page_url, path);
-      if (!match && this.debug) console.debug("[RMR] skipped", f.type, f.id, "page URL does not match requested path");
+      if (!match && this.debug) console.debug("[RMR] omitted", f.type, f.id, "different page; no skip reported");
       return match;
     })]));
   }
@@ -247,35 +378,39 @@ var DofolloClient = class {
   async getBrokenLinks(path) {
     return (await this.getFixesForPage(path)).broken_links;
   }
-  /** Enqueue only fixes actually emitted by a renderer. Never call from middleware. */
-  async confirmApplied(fixes) {
-    const key = this.endpoint("/fixes/applied") + this.apiKey;
+  queue(queues) {
+    const key = this.deliveryKey();
     let queue = queues.get(key);
     if (!queue) {
       queue = { pending: /* @__PURE__ */ new Map(), seen: /* @__PURE__ */ new Set() };
       queues.set(key, queue);
     }
-    const q = queue;
+    return queue;
+  }
+  schedule(queue) {
+    if (!queue.timer) {
+      queue.timer = setTimeout(() => {
+        void queue.flush?.();
+      }, 1e4);
+      queue.timer.unref?.();
+    }
+  }
+  /** Enqueue only emitted fixes. Reads and middleware never call this. */
+  async confirmApplied(fixes) {
+    const q = this.queue(shared.applied);
     for (const fix of fixes) {
-      if (!fix.id || !fix.type) {
-        this.log("confirmation skipped: missing fix identity");
+      if (!fix.id || !fix.type) continue;
+      shared.skipped.get(this.deliveryKey())?.pending.delete(fix.id);
+      if (alreadyApplied(fix)) {
+        q.pending.delete(fix.id);
+        q.seen.add(fix.id);
         continue;
       }
-      const type = fix.type === "link" ? "internal_link" : fix.type;
-      const id = `${type}:${fix.id}`;
-      if (!q.seen.has(id)) {
-        q.seen.add(id);
-        q.pending.set(id, { id: fix.id, type });
+      if (!q.seen.has(fix.id)) {
+        q.seen.add(fix.id);
+        q.pending.set(fix.id, { ...fix, type: deliveryType(fix.type) });
       }
     }
-    const schedule = () => {
-      if (!q.timer) {
-        q.timer = setTimeout(() => {
-          void q.flush?.();
-        }, 1e4);
-        q.timer.unref?.();
-      }
-    };
     q.flush = async () => {
       if (q.timer) clearTimeout(q.timer);
       q.timer = void 0;
@@ -283,26 +418,69 @@ var DofolloClient = class {
       batch.forEach(([id]) => q.pending.delete(id));
       if (!batch.length) return;
       try {
-        const result = await this.fetcher(this.endpoint("/fixes/applied"), { method: "POST", headers: { "X-RankMeRabbit-API-Key": this.apiKey, "Content-Type": "application/json" }, body: JSON.stringify({ fixes: batch.map(([, fix]) => fix) }), cache: "no-store" });
-        if (!result.ok) {
+        const response = await this.fetcher(this.endpoint("/fixes/applied"), { method: "POST", headers: { "X-RankMeRabbit-API-Key": this.apiKey, "Content-Type": "application/json" }, body: JSON.stringify({ fixes: batch.map(([, fix]) => ({ id: fix.id, type: fix.type })) }), cache: "no-store" });
+        if (response.status === 401) this.onUnauthorized?.();
+        const body = await response.json().catch(() => null);
+        if (!response.ok || !isRecord(body) || typeof body.confirmed !== "number") {
           batch.forEach(([id]) => q.seen.delete(id));
-          if (result.status === 401) this.onUnauthorized?.();
-          this.log(`confirmation returned ${result.status}`);
+          this.log(`confirmation failed: ${response.status}`);
         } else {
-          const resultBody = await result.json().catch(() => null);
-          for (const failure of resultBody?.failures ?? []) {
-            q.seen.delete(`${failure.type}:${failure.id}`);
-            this.log(`confirmation rejected: ${failure.reason ?? "unknown reason"}`);
+          const failures = Array.isArray(body.failures) ? body.failures : [];
+          const failedIds = new Set(failures.flatMap((f) => isRecord(f) && typeof f.id === "string" ? [f.id] : []));
+          for (const [id, fix] of batch) {
+            if (failedIds.has(id)) {
+              q.seen.delete(id);
+              this.log(`fix ${id} confirmation rejected`);
+            } else if (fix.pending_delivery || fix.source === "pending") this.log(`pending fix ${id} applied+confirmed`);
           }
         }
       } catch (error) {
         batch.forEach(([id]) => q.seen.delete(id));
         this.log("confirmation failed", error);
       }
-      if (q.pending.size) schedule();
+      if (q.pending.size) this.schedule(q);
     };
     if (q.pending.size >= 50) void q.flush();
-    else if (q.pending.size) schedule();
+    else if (q.pending.size) this.schedule(q);
+  }
+  /** Page-render misses only. Debounced and attempted at most once per ID/process. */
+  async confirmSkipped(fixes) {
+    const q = this.queue(shared.skipped);
+    for (const fix of fixes) {
+      if (!fix.id || !fix.type || !fix.reason || alreadyApplied(fix) || shared.applied.get(this.deliveryKey())?.seen.has(fix.id) || q.seen.has(fix.id) || q.pending.has(fix.id)) continue;
+      q.pending.set(fix.id, { ...fix, type: deliveryType(fix.type) });
+    }
+    q.flush = async () => {
+      if (q.timer) clearTimeout(q.timer);
+      q.timer = void 0;
+      const batch = [...q.pending.values()].filter((f) => !shared.applied.get(this.deliveryKey())?.seen.has(f.id)).slice(0, 50);
+      for (const fix of batch) {
+        q.pending.delete(fix.id);
+        q.seen.add(fix.id);
+      }
+      if (!batch.length) {
+        q.pending.clear();
+        return;
+      }
+      try {
+        const response = await this.fetcher(this.endpoint("/fixes/skipped"), { method: "POST", headers: { "X-RankMeRabbit-API-Key": this.apiKey, "Content-Type": "application/json" }, body: JSON.stringify({ fixes: batch.map((f) => ({ id: f.id, type: f.type, reason: f.reason })) }), cache: "no-store" });
+        if (response.status === 401) this.onUnauthorized?.();
+        const body = await response.json().catch(() => null);
+        if (!response.ok || !isRecord(body) || body.success !== true) this.log(`skip report failed: ${response.status}`);
+        else {
+          const errors = Array.isArray(body.errors) ? body.errors : [];
+          const failedIds = new Set(errors.flatMap((f) => isRecord(f) && typeof f.id === "string" ? [f.id] : []));
+          for (const fix of batch) {
+            if (failedIds.has(fix.id)) this.log(`fix ${fix.id} skip rejected`);
+            else if (fix.pending_delivery || fix.source === "pending") this.log(`pending fix ${fix.id} skipped: ${fix.reason}`);
+          }
+        }
+      } catch (error) {
+        this.log("skip report failed", error);
+      }
+      if (q.pending.size) this.schedule(q);
+    };
+    if (q.pending.size) this.schedule(q);
   }
 };
 
@@ -331,41 +509,54 @@ function replace(n, nodes) {
   });
 }
 function applyContentFixes(html, fixes, options = {}) {
-  if (!html) return html;
   try {
     const doc = (0, import_htmlparser2.parseDocument)(html, { decodeEntities: true });
     const f = normalizeFixesShape(fixes);
     const baseUrl = /^https?:\/\//i.test(options.baseUrl ?? "") ? options.baseUrl : Object.values(f).flatMap((bucket) => bucket ?? []).find((fix) => /^https?:\/\//i.test(fix.page_url))?.page_url;
     const applied = [];
-    const done = (fix) => {
+    const skipped = [];
+    let modified = false;
+    const done = (fix, changed = true) => {
       applied.push(fix);
+      modified ||= changed;
       if (options.debug) console.debug("[RMR] applied", fix.type, fix.id);
+    };
+    const miss = (fix, reason) => {
+      skipped.push({ ...fix, reason });
     };
     const elements = [];
     walk(doc, (n) => {
       if (isTag(n)) elements.push(n);
     });
     const h1s = elements.filter((n) => isTag(n) && n.name === "h1");
+    const originalHeadings = new Map(h1s.map((n) => [n, normalizedText(text(n))]));
     const usedH1 = /* @__PURE__ */ new Set();
     for (const fix of f.h1) {
       if (!fix.new_h1) continue;
-      const n = h1s.find((n2) => !usedH1.has(n2) && normalizedText(text(n2)) === normalizedText(fix.current_h1)) ?? (h1s.length === 1 && !usedH1.has(h1s[0]) ? h1s[0] : void 0);
-      if (n && isTag(n) && text(n) !== fix.new_h1) {
-        n.children = (0, import_htmlparser2.parseDocument)(escape(fix.new_h1)).children;
-        n.children.forEach((c) => {
-          c.parent = n;
-        });
+      const current = normalizedText(fix.current_h1);
+      const n = (current ? h1s.find((n2) => !usedH1.has(n2) && originalHeadings.get(n2) === current) : void 0) ?? (h1s.length === 1 && !usedH1.has(h1s[0]) ? h1s[0] : void 0);
+      if (n) {
+        const changed = text(n) !== fix.new_h1;
+        if (changed) {
+          n.children = (0, import_htmlparser2.parseDocument)(escape(fix.new_h1)).children;
+          n.children.forEach((c) => {
+            c.parent = n;
+          });
+        }
         usedH1.add(n);
-        done(fix);
+        done(fix, changed);
+      } else if (h1s.length !== 1 && (!current || ![...originalHeadings.values()].includes(current))) {
+        miss(fix, `H1 target not found: current text absent and page has ${h1s.length} h1 elements`);
       }
     }
     for (const n of elements) {
       if (!isTag(n)) continue;
       if (n.name === "img") {
         const fix = findImageFix(n.attribs.src || "", f.alt_text, baseUrl);
-        if (fix && n.attribs.alt !== fix.new_alt) {
+        if (fix) {
+          const changed = n.attribs.alt !== fix.new_alt;
           n.attribs.alt = fix.new_alt;
-          done(fix);
+          done(fix, changed);
         }
       }
       if (n.name !== "a") continue;
@@ -407,12 +598,41 @@ function applyContentFixes(html, fixes, options = {}) {
         }
       }
     }
+    for (const fix of f.alt_text) {
+      if (!elements.some((n) => n.name === "img" && imageMatches(n.attribs.src || "", fix.image_url, baseUrl))) miss(fix, "image target not found in rendered HTML");
+    }
     const blocked = /* @__PURE__ */ new Set(["a", "h1", "h2", "h3", "h4", "h5", "h6", "code", "pre", "script", "style", "button"]);
     const targets = /* @__PURE__ */ new Set();
     walk(doc, (n) => {
       if (isTag(n) && n.name === "a" && n.attribs.href) targets.add(n.attribs.href);
     });
     for (const fix of f.links) {
+      const rel = new Set((fix.rel || "").split(/\s+/).filter(Boolean));
+      if (fix.no_follow === true) rel.add("nofollow");
+      if (fix.no_follow === false) rel.delete("nofollow");
+      const desiredRel = [...rel].join(" ");
+      if (fix.operation === "remove" || fix.operation === "set_rel") {
+        const matches = [];
+        walk(doc, (n) => {
+          if (isTag(n) && n.name === "a" && urlsMatch(n.attribs.href || "", fix.target_href || fix.target_url, baseUrl)) matches.push(n);
+        });
+        if (!matches.length) {
+          miss(fix, "link target not found in rendered HTML");
+          continue;
+        }
+        let changed = false;
+        for (const n of matches) {
+          if (fix.operation === "remove") {
+            replace(n, n.children);
+            changed = true;
+          } else if ((n.attribs.rel || "") !== desiredRel) {
+            n.attribs.rel = desiredRel;
+            changed = true;
+          }
+        }
+        done(fix, changed);
+        continue;
+      }
       if (!fix.anchor_text || !safeHref(fix.target_url) || [...targets].some((t) => urlsMatch(t, fix.target_url, baseUrl))) continue;
       const candidates = [];
       walk(doc, (n) => {
@@ -433,6 +653,10 @@ function applyContentFixes(html, fixes, options = {}) {
         }
       });
       const candidate = candidates.find((c) => c.score > 0) ?? candidates[0];
+      if (!candidate) {
+        miss(fix, "anchor text not found in eligible p/li text");
+        continue;
+      }
       if (candidate && isTag(candidate.container)) {
         const { container, start, end } = candidate;
         let offset = 0;
@@ -465,7 +689,7 @@ function applyContentFixes(html, fixes, options = {}) {
         };
         const bins = [[], [], []];
         container.children.forEach((c) => partition(c).forEach((part, i) => bins[i].push(...part)));
-        const anchor = (0, import_htmlparser2.parseDocument)(`<a href="${escape(fix.target_url)}"></a>`).children[0];
+        const anchor = (0, import_htmlparser2.parseDocument)(`<a href="${escape(fix.target_url)}"${desiredRel ? ` rel="${escape(desiredRel)}"` : ""}></a>`).children[0];
         if (!isTag(anchor)) continue;
         anchor.children = bins[1];
         anchor.children.forEach((c) => {
@@ -482,13 +706,21 @@ function applyContentFixes(html, fixes, options = {}) {
       }
     }
     const unique = [...new Map(applied.map((f2) => [f2.type + ":" + f2.id, f2])).values()];
-    const output = applied.length ? import_htmlparser2.DomUtils.getOuterHTML(doc) : html;
+    const output = modified ? import_htmlparser2.DomUtils.getOuterHTML(doc) : html;
     if (options.debug) {
       for (const bucket of Object.values(f)) for (const fix of bucket || []) if (!applied.includes(fix)) console.debug("[RMR] skipped", fix.type, fix.id, "no eligible match, unsafe destination, or already present");
     }
     if (unique.length) {
       try {
         options.onApplied?.(unique);
+      } catch {
+      }
+    }
+    const appliedIds = new Set(unique.map((f2) => f2.id));
+    const misses = [...new Map(skipped.filter((f2) => !appliedIds.has(f2.id)).map((f2) => [f2.id, f2])).values()];
+    if (misses.length) {
+      try {
+        options.onSkipped?.(misses);
       } catch {
       }
     }
@@ -517,6 +749,9 @@ async function DofolloFixes({
     baseUrl: baseUrl ?? pageUrl,
     onApplied: (applied) => {
       void client.confirmApplied(applied);
+    },
+    onSkipped: (skipped) => {
+      void client.confirmSkipped?.(skipped);
     }
   });
   const Wrapper = as;
@@ -570,9 +805,21 @@ function createRankMeRabbit(options = {}) {
   const confirm = (fixes) => {
     void client.confirmApplied(fixes);
   };
+  const skip = (fixes) => {
+    void client.confirmSkipped(fixes);
+  };
+  const pageHeadings = /* @__PURE__ */ new Map();
   async function getPageSeo(path) {
     const fixes = await client.getFixesForPage(path);
+    pageHeadings.set(normalizeUrl(path), fixes.h1[0]);
     return { h1: fixes.h1[0]?.new_h1, h1Fix: fixes.h1[0], metadata: metadataForFixes(fixes).metadata, schemas: fixes.schema, fixes };
+  }
+  async function markApplied(path, kind) {
+    if (kind !== "h1") return;
+    const key = normalizeUrl(path);
+    const fix = pageHeadings.has(key) ? pageHeadings.get(key) : [...pageHeadings.entries()].find(([page]) => urlsMatch(page, path))?.[1];
+    if (fix?.new_h1) await client.confirmApplied([fix]);
+    else if (options.debug) console.debug("[RMR] H1 confirmation omitted: read getPageSeo(path) and render its h1 first");
   }
   async function withSeo(path, base = {}) {
     try {
@@ -615,7 +862,7 @@ function createRankMeRabbit(options = {}) {
   }
   async function applyContentFixes2(path, html) {
     try {
-      return applyContentFixes(html, (await getPageSeo(path)).fixes, { baseUrl: path.startsWith("http") ? path : void 0, debug: options.debug, onApplied: confirm });
+      return applyContentFixes(html, (await getPageSeo(path)).fixes, { baseUrl: path.startsWith("http") ? path : void 0, debug: options.debug, onApplied: confirm, onSkipped: skip });
     } catch {
       return html;
     }
@@ -625,8 +872,8 @@ function createRankMeRabbit(options = {}) {
       const { fixes } = await getPageSeo(path);
       const source = typeof props.src === "string" ? props.src : "default" in props.src ? props.src.default.src : props.src.src;
       const fix = findImageFix(source, fixes.alt_text);
-      if (options.debug) console.debug("[RMR] image", fix?.id, fix ? props.alt === fix.new_alt ? "skipped: alt already present" : "matched alt fix" : "skipped: image URL and filename did not match");
-      if (fix && props.alt !== fix.new_alt) {
+      if (options.debug) console.debug("[RMR] image", fix?.id, fix ? props.alt === fix.new_alt ? "matched alt already present; emitted unchanged" : "matched alt fix" : "skipped: image URL and filename did not match");
+      if (fix) {
         confirm([fix]);
         return (0, import_react.createElement)(import_image.default, { ...props, alt: fix.new_alt });
       }
@@ -643,7 +890,7 @@ function createRankMeRabbit(options = {}) {
     const seo = await getPageSeo(path);
     return { ...seo, metadata: await withSeo(path, base) };
   }
-  return { getPageSeo, withSeo, RmrJsonLd, RmrLayoutJsonLd, applyContentFixes: applyContentFixes2, RmrImage, redirectFor, confirm, getServerSideSeo };
+  return { getPageSeo, markApplied, withSeo, RmrJsonLd, RmrLayoutJsonLd, applyContentFixes: applyContentFixes2, RmrImage, redirectFor, confirm, getServerSideSeo };
 }
 
 // src/components/DofolloHead.tsx

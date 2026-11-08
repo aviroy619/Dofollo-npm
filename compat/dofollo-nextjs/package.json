@@ -1,6 +1,6 @@
 {
   "name": "@dofollo/nextjs",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Deprecated alias for @rankmerabbit/next",
   "deprecated": "Use @rankmerabbit/next instead. All v1 exports remain available.",
   "main": "index.cjs",
@@ -12,6 +12,6 @@
     "./package.json": "./package.json"
   },
   "files": ["*.cjs", "*.mjs", "*.d.ts", "README.md"],
-  "dependencies": { "@rankmerabbit/next": "2.0.0" },
+  "dependencies": { "@rankmerabbit/next": "2.1.0" },
   "license": "MIT"
 }

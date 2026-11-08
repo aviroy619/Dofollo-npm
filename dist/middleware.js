@@ -75,7 +75,7 @@ function normalizeFixesShape(fixes) {
       schema: fixes.filter((f) => f.type === "schema"),
       titles: fixes.filter((f) => f.type === "title"),
       h1: fixes.filter((f) => f.type === "h1"),
-      links: fixes.filter((f) => f.type === "link" || f.type === "internal_link"),
+      links: fixes.filter((f) => f.type === "link" || f.type === "internal_link" || f.type === "orphan_link"),
       alt_text: fixes.filter((f) => f.type === "alt_text"),
       broken_links: fixes.filter((f) => f.type === "broken_link")
     };

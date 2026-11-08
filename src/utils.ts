@@ -1,8 +1,8 @@
 import { parseDocument, DomUtils } from "htmlparser2";
 import type { Element } from "domhandler";
-import type { ApplyContentFixOptions, DofolloFixes, Fix, LinkFix } from "./types";
+import type { ApplyContentFixOptions, DofolloFixes, Fix, LinkFix, SkippedFix } from "./types";
 import { normalizeFixesShape } from "./types";
-import { findImageFix, normalizeUrl as normalizePageUrl, safeHref, urlsMatch } from "./normalise";
+import { findImageFix, imageMatches, normalizeUrl as normalizePageUrl, safeHref, urlsMatch } from "./normalise";
 /** @deprecated Prefer page-scoped factory helpers, which share this normalization. */
 export function normalizeUrl(value: string, baseUrl?: string): string { return normalizePageUrl(value, baseUrl); }
 
@@ -23,31 +23,40 @@ function replace(n: Node, nodes: Node[]) {
 
 /** @deprecated Use the factory's page-scoped applyContentFixes. Edits trusted HTML, not a sanitizer. */
 export function applyContentFixes(html: string, fixes: Partial<DofolloFixes> | null | undefined, options: ApplyContentFixOptions = {}): string {
-  if (!html) return html;
   try {
     const doc = parseDocument(html, { decodeEntities: true });
     const f = normalizeFixesShape(fixes);
     const baseUrl = /^https?:\/\//i.test(options.baseUrl ?? "") ? options.baseUrl : Object.values(f).flatMap(bucket => bucket ?? []).find(fix => /^https?:\/\//i.test(fix.page_url))?.page_url;
     const applied: Fix[] = [];
-    const done = (fix: Fix) => { applied.push(fix); if (options.debug) console.debug("[RMR] applied", fix.type, fix.id); };
+    const skipped: SkippedFix[] = [];
+    let modified = false;
+    const done = (fix: Fix, changed = true) => { applied.push(fix); modified ||= changed; if (options.debug) console.debug("[RMR] applied", fix.type, fix.id); };
+    const miss = (fix: Fix, reason: string) => { skipped.push({ ...fix, reason }); };
     const elements: Element[] = [];
     walk(doc, n => { if (isTag(n)) elements.push(n); });
     const h1s = elements.filter(n => isTag(n) && n.name === "h1");
+    const originalHeadings = new Map(h1s.map(n => [n, normalizedText(text(n))]));
     const usedH1 = new Set<Node>();
     for (const fix of f.h1) {
       if (!fix.new_h1) continue;
-      const n = h1s.find(n => !usedH1.has(n) && normalizedText(text(n)) === normalizedText(fix.current_h1)) ?? (h1s.length === 1 && !usedH1.has(h1s[0]) ? h1s[0] : undefined);
-      if (n && isTag(n) && text(n) !== fix.new_h1) {
-        n.children = parseDocument(escape(fix.new_h1)).children;
-        n.children.forEach(c => { c.parent = n; });
-        usedH1.add(n); done(fix);
+      const current = normalizedText(fix.current_h1);
+      const n = (current ? h1s.find(n => !usedH1.has(n) && originalHeadings.get(n) === current) : undefined) ?? (h1s.length === 1 && !usedH1.has(h1s[0]) ? h1s[0] : undefined);
+      if (n) {
+        const changed = text(n) !== fix.new_h1;
+        if (changed) {
+          n.children = parseDocument(escape(fix.new_h1)).children;
+          n.children.forEach(c => { c.parent = n; });
+        }
+        usedH1.add(n); done(fix, changed);
+      } else if (h1s.length !== 1 && (!current || ![...originalHeadings.values()].includes(current))) {
+        miss(fix, `H1 target not found: current text absent and page has ${h1s.length} h1 elements`);
       }
     }
     for (const n of elements) {
       if (!isTag(n)) continue;
       if (n.name === "img") {
         const fix = findImageFix(n.attribs.src || "", f.alt_text, baseUrl);
-        if (fix && n.attribs.alt !== fix.new_alt) { n.attribs.alt = fix.new_alt; done(fix); }
+        if (fix) { const changed = n.attribs.alt !== fix.new_alt; n.attribs.alt = fix.new_alt; done(fix, changed); }
       }
       if (n.name !== "a") continue;
       const href = n.attribs.href || "";
@@ -55,7 +64,7 @@ export function applyContentFixes(html: string, fixes: Partial<DofolloFixes> | n
       if (removal) { replace(n, n.children); done(removal); continue; }
       const broken = f.broken_links.find(f => urlsMatch(href, f.broken_url, baseUrl));
       if (broken) {
-        const action = (broken as typeof broken & { action_type?: string }).action_type;
+        const action = broken.action_type;
         if (action === "remove" || action === "remove_link") { replace(n, n.children); done(broken); continue; }
         if (safeHref(broken.new_url) && href !== broken.new_url) { n.attribs.href = broken.new_url; done(broken); }
       }
@@ -70,10 +79,29 @@ export function applyContentFixes(html: string, fixes: Partial<DofolloFixes> | n
         if (before !== after) { n.attribs.rel = after; done(fix); }
       }
     }
+    for (const fix of f.alt_text) {
+      if (!elements.some(n => n.name === "img" && imageMatches(n.attribs.src || "", fix.image_url, baseUrl))) miss(fix, "image target not found in rendered HTML");
+    }
     const blocked = new Set(["a", "h1", "h2", "h3", "h4", "h5", "h6", "code", "pre", "script", "style", "button"]);
     const targets = new Set<string>();
     walk(doc, n => { if (isTag(n) && n.name === "a" && n.attribs.href) targets.add(n.attribs.href); });
     for (const fix of f.links) {
+      const rel = new Set((fix.rel || "").split(/\s+/).filter(Boolean));
+      if (fix.no_follow === true) rel.add("nofollow");
+      if (fix.no_follow === false) rel.delete("nofollow");
+      const desiredRel = [...rel].join(" ");
+      if (fix.operation === "remove" || fix.operation === "set_rel") {
+        const matches: Element[] = [];
+        walk(doc, n => { if (isTag(n) && n.name === "a" && urlsMatch(n.attribs.href || "", fix.target_href || fix.target_url, baseUrl)) matches.push(n); });
+        if (!matches.length) { miss(fix, "link target not found in rendered HTML"); continue; }
+        let changed = false;
+        for (const n of matches) {
+          if (fix.operation === "remove") { replace(n, n.children); changed = true; }
+          else if ((n.attribs.rel || "") !== desiredRel) { n.attribs.rel = desiredRel; changed = true; }
+        }
+        done(fix, changed);
+        continue;
+      }
       if (!fix.anchor_text || !safeHref(fix.target_url) || [...targets].some(t => urlsMatch(t, fix.target_url, baseUrl))) continue;
       const candidates: { container: Element; start: number; end: number; score: number }[] = [];
       walk(doc, n => {
@@ -95,6 +123,7 @@ export function applyContentFixes(html: string, fixes: Partial<DofolloFixes> | n
         }
       });
       const candidate = candidates.find(c => c.score > 0) ?? candidates[0];
+      if (!candidate) { miss(fix, "anchor text not found in eligible p/li text"); continue; }
       if (candidate && isTag(candidate.container)) {
         const { container, start, end } = candidate;
         let offset = 0;
@@ -121,7 +150,7 @@ export function applyContentFixes(html: string, fixes: Partial<DofolloFixes> | n
         };
         const bins: Node[][] = [[], [], []];
         container.children.forEach(c => partition(c).forEach((part, i) => bins[i].push(...part)));
-        const anchor = parseDocument(`<a href="${escape(fix.target_url)}"></a>`).children[0];
+        const anchor = parseDocument(`<a href="${escape(fix.target_url)}"${desiredRel ? ` rel="${escape(desiredRel)}"` : ""}></a>`).children[0];
         if (!isTag(anchor)) continue;
         anchor.children = bins[1];
         anchor.children.forEach(c => { c.parent = anchor; });
@@ -131,9 +160,12 @@ export function applyContentFixes(html: string, fixes: Partial<DofolloFixes> | n
       }
     }
     const unique = [...new Map(applied.map(f => [f.type + ":" + f.id, f])).values()];
-    const output = applied.length ? DomUtils.getOuterHTML(doc) : html;
+    const output = modified ? DomUtils.getOuterHTML(doc) : html;
     if (options.debug) for (const bucket of Object.values(f)) for (const fix of bucket || []) if (!applied.includes(fix)) console.debug("[RMR] skipped", fix.type, fix.id, "no eligible match, unsafe destination, or already present");
     if (unique.length) { try { options.onApplied?.(unique); } catch { /* telemetry cannot break rendering */ } }
+    const appliedIds = new Set(unique.map(f => f.id));
+    const misses = [...new Map(skipped.filter(f => !appliedIds.has(f.id)).map(f => [f.id, f])).values()];
+    if (misses.length) { try { options.onSkipped?.(misses); } catch { /* reporting cannot break rendering */ } }
     return output;
   } catch (error) { if (options.debug) console.debug("[RMR] HTML unchanged", error); return html; }
 }

@@ -1,4 +1,4 @@
-export interface SchemaFix {
+export interface SchemaFix extends Fix {
   id: string;
   type: string;
   page_url: string;
@@ -6,7 +6,7 @@ export interface SchemaFix {
   published_at: string;
 }
 
-export interface TitleFix {
+export interface TitleFix extends Fix {
   id: string;
   type: string;
   page_url: string;
@@ -15,7 +15,7 @@ export interface TitleFix {
   published_at: string;
 }
 
-export interface H1Fix {
+export interface H1Fix extends Fix {
   id: string;
   type: string;
   page_url: string;
@@ -24,7 +24,11 @@ export interface H1Fix {
   published_at: string;
 }
 
-export interface LinkFix {
+export interface LinkFix extends Fix {
+  operation?: string;
+  target_href?: string;
+  rel?: string;
+  no_follow?: boolean;
   id: string;
   type: string;
   page_url: string;
@@ -34,7 +38,7 @@ export interface LinkFix {
   published_at: string;
 }
 
-export interface AltTextFix {
+export interface AltTextFix extends Fix {
   id: string;
   type: string;
   page_url: string;
@@ -44,7 +48,9 @@ export interface AltTextFix {
   published_at: string;
 }
 
-export interface BrokenLinkFix {
+export interface BrokenLinkFix extends Fix {
+  action_type?: string;
+  element_type?: string;
   id: string;
   type: string;
   page_url: string;
@@ -91,7 +97,13 @@ export interface DofolloApiPayload {
 export interface Fix {
   id: string;
   type: string;
+  source?: "pending" | "published";
+  pending_delivery?: boolean;
+  status?: string;
+  applied_at?: string;
 }
+
+export interface SkippedFix extends Fix { reason: string; }
 
 /** @deprecated Use factory helpers instead of decoding API responses. */
 export interface DofolloApiResponse<T> {
@@ -131,6 +143,7 @@ export interface ApplyContentFixOptions {
   debug?: boolean;
   baseUrl?: string;
   onApplied?: (fixes: Fix[]) => void;
+  onSkipped?: (fixes: SkippedFix[]) => void;
 }
 
 /** @deprecated Use Next Metadata. */
@@ -167,7 +180,7 @@ export function normalizeFixesShape(fixes?: Partial<DofolloFixes> | GenericFix[]
       schema: fixes.filter((f): f is SchemaFix => f.type === "schema"),
       titles: fixes.filter((f): f is TitleFix => f.type === "title"),
       h1: fixes.filter((f): f is H1Fix => f.type === "h1"),
-      links: fixes.filter((f): f is LinkFix => f.type === "link" || f.type === "internal_link"),
+      links: fixes.filter((f): f is LinkFix => f.type === "link" || f.type === "internal_link" || f.type === "orphan_link"),
       alt_text: fixes.filter((f): f is AltTextFix => f.type === "alt_text"),
       broken_links: fixes.filter((f): f is BrokenLinkFix => f.type === "broken_link"),
     };

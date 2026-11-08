@@ -22,6 +22,7 @@ export type {
   ExternalLinkFix,
   MetadataFix,
   Fix,
+  SkippedFix,
   ApplyContentFixOptions,
   BrokenLinkFix,
   DofolloApiPayload,

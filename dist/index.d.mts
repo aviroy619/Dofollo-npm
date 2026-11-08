@@ -1,5 +1,5 @@
-import { D as DofolloClient, T as TitleFix, a as DofolloMetadataResult, b as DofolloFixes$1, A as ApplyContentFixOptions, L as LinkFix, c as DofolloClientOptions, H as H1Fix, S as SchemaFix, F as Fix } from './middleware-BotpDpLo.mjs';
-export { d as AltTextFix, B as BrokenLinkFix, e as DofolloApiPayload, f as DofolloApiResponse, g as DofolloCacheEntry, h as DofolloRedirectMatch, i as DofolloRedirectMiddlewareOptions, j as DofolloSiteFixes, E as ExternalLinkFix, G as GenericFix, M as MetadataFix, k as createDofolloRedirectMiddleware, l as createEmptyFixes, m as createRedirectMiddleware, n as normalizeFixesShape, r as resolveDofolloRedirect } from './middleware-BotpDpLo.mjs';
+import { D as DofolloClient, T as TitleFix, a as DofolloMetadataResult, b as DofolloFixes$1, A as ApplyContentFixOptions, L as LinkFix, c as DofolloClientOptions, H as H1Fix, S as SchemaFix, F as Fix } from './middleware-KbU4EqYA.mjs';
+export { d as AltTextFix, B as BrokenLinkFix, e as DofolloApiPayload, f as DofolloApiResponse, g as DofolloCacheEntry, h as DofolloRedirectMatch, i as DofolloRedirectMiddlewareOptions, j as DofolloSiteFixes, E as ExternalLinkFix, G as GenericFix, M as MetadataFix, k as SkippedFix, l as createDofolloRedirectMiddleware, m as createEmptyFixes, n as createRedirectMiddleware, o as normalizeFixesShape, r as resolveDofolloRedirect } from './middleware-KbU4EqYA.mjs';
 import * as react from 'react';
 import { JSX, ReactElement } from 'react';
 import { Metadata } from 'next';
@@ -11,7 +11,7 @@ import 'next/server';
 import 'react/jsx-runtime';
 
 interface DofolloFixesProps {
-    client: Pick<DofolloClient, "getFixesForPage" | "confirmApplied">;
+    client: Pick<DofolloClient, "getFixesForPage" | "confirmApplied"> & Partial<Pick<DofolloClient, "confirmSkipped">>;
     pageUrl: string;
     html: string;
     as?: keyof JSX.IntrinsicElements;
@@ -64,6 +64,7 @@ declare function createRankMeRabbit(options?: RankMeRabbitOptions): {
         schemas: SchemaFix[];
         fixes: DofolloFixes$1;
     }>;
+    markApplied: (path: string, kind: "h1") => Promise<void>;
     withSeo: (path: string, base?: Metadata) => Promise<Metadata>;
     RmrJsonLd: ({ path }: {
         path: string;

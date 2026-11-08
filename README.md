@@ -1,6 +1,8 @@
-# @rankmerabbit/next · 2.0.0
+# @rankmerabbit/next · 2.1.0
 
 Server-side SEO fixes for Next.js App Router, with Pages Router helpers and deprecated v1 exports. Requires Next.js 13+, React 18+, Node 18+. `htmlparser2` is the only direct runtime dependency; Next and React are peers.
+
+Fixes approved in the RankMeRabbit console are picked up automatically; the package confirms delivery so they show as published.
 
 ```ts
 // lib/rmr.ts — server code only
@@ -28,7 +30,7 @@ export const generateMetadata = () => rmr.withSeo('/about', {
 export default async function About() {
   const seo = await rmr.getPageSeo('/about');
   // Confirm only when this template actually emits the replacement.
-  if (seo.h1 && seo.h1Fix) rmr.confirm([seo.h1Fix]);
+  if (seo.h1) await rmr.markApplied('/about', 'h1');
   return <>
     <h1>{seo.h1 ?? 'About us'}</h1>
     <rmr.RmrJsonLd path="/about" />
@@ -42,10 +44,11 @@ Factory methods:
 | Method | Behavior |
 | --- | --- |
 | `getPageSeo(path)` | Reads `{h1, h1Fix, metadata, schemas, fixes}`; never confirms a read |
+| `markApplied(path, 'h1')` | Confirms the H1 selected by a previous `getPageSeo(path)` read, after your template uses it; no refetch |
 | `withSeo(path, metadata)` | Merges title, description, canonical, robots, Open Graph; confirms supplied metadata fixes |
 | `RmrJsonLd({path})` | Emits only this page's escaped JSON-LD; requires a path |
 | `RmrLayoutJsonLd({resolvePath})` | Resolves a path supplied by your layout and emits that page's JSON-LD |
-| `applyContentFixes(path, html)` | Edits trusted CMS HTML and confirms only changed fixes |
+| `applyContentFixes(path, html)` | Edits trusted page HTML, confirms rendered fixes and reports missing H1/image/anchor targets |
 | `RmrImage({path, ...imageProps})` | Server wrapper around `next/image`, applying matching alt text |
 | `redirectFor(path)` | Reads the last in-process redirect snapshot; performs no I/O |
 | `confirm(fixes)` | Enqueues IDs actually used in custom templates; fire-and-forget |
@@ -55,7 +58,13 @@ Paths or absolute URLs are accepted. Matching forces HTTPS, lowercases the host,
 
 HTML fixes support H1 (matching old text, or a sole H1 fallback), alt text (including decoded `/_next/image?url=…` and filename fallback), broken links (replace/remove), internal links, and external links (remove/nofollow/dofollow). Internal links use contextual text in `p`/`li`, preserve inline markup, exclude `a`, headings, `code`, `pre`, `script`, `style`, and `button`, and insert at most once per target. HTML must already be trusted/sanitized by your application.
 
-`getFixes()` never confirms all site fixes. Renderer confirmations are deduplicated across client instances per site/API credential and process, and batched at 50 IDs or 10 seconds. They are best-effort telemetry; process termination/serverless suspension can interrupt delivery. Middleware never confirms fixes.
+`getFixes()` reads both `/fixes` and `/fixes/pending?limit=100&offset=N`, paging until a short page. Both feeds use `rmr-fixes` tags, the configured `revalidate`, and endpoint-specific ETag/304 handling. Duplicate IDs are emitted once and published field values win. New pending IDs take precedence over older published IDs when selecting a title/H1 for the same page. A failed feed does not discard the other feed's usable fixes.
+
+`getFixes()` never confirms all site fixes. Renderer confirmations are deduplicated across client instances per site/API credential and process, and batched at 50 IDs or 10 seconds. Only rendered metadata, selected H1s, matching image alt text, inserted/updated links, and emitted JSON-LD are confirmed. A matching H1/image whose replacement value is already present is also eligible; known applied records are not posted again. For exact snapshot control in a custom template, `rmr.confirm([seo.h1Fix])` remains available.
+
+The HTML helper reports skips only for page-scoped H1/image/anchor targets missing from its rendered HTML. Skips use `{fixes:[{id,type,reason}]}`, debounce for ten seconds, and are attempted at most once per ID/process, including failures. An applied report cancels a pending skip for that ID. When rendering body HTML and an H1 separately, call `markApplied(path, 'h1')` after using `seo.h1` so the body scan's missing-H1 report is cancelled. Pass the complete HTML for the targets being assessed; a single image component or SEO read cannot establish that another image/heading is absent from the page and does not report skips.
+
+Delivery reports are fire-and-forget; process termination/serverless suspension can interrupt a pending batch. Middleware never reports application or skips. Debug acknowledgments read `pending fix <id> applied+confirmed` or `pending fix <id> skipped: <reason>`.
 
 ## Instant updates
 
@@ -100,4 +109,4 @@ See [the integration guide](docs/nextjs-integration.md) for Payload Lexical, dyn
 
 ## Source verification
 
-Vitest specifications are in `tests/connector.test.ts`. This change was made without running installs, builds, tests, or formatters. The existing `dist/` artifacts and lockfile have not been regenerated; prepare and validate them before publishing either package. The Go models currently have no dedicated description/canonical/Open Graph fix records, so those metadata fields merge when present in a future response but are not invented from crawled page metadata.
+Vitest specifications are in `tests/connector.test.ts`, `tests/pending.test.ts`, and `tests/middleware.test.ts`. No installs, builds, tests, or formatters were run for this change. Root lockfile version metadata was patched without changing dependencies; `dist/` was not regenerated. Prepare and validate distribution artifacts before publishing either package. The Go models currently have no dedicated description/canonical/Open Graph fix records, so those metadata fields merge when present in a future response but are not invented from crawled page metadata.
