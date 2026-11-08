@@ -1,25 +1,27 @@
 import type { ReactElement } from "react";
 
 import type { DofolloClient } from "../client";
-import { normalizeFixesShape } from "../types";
 
 export interface DofolloSchemaProps {
-  client: Pick<DofolloClient, "getFixes" | "getSchema">;
+  client: Pick<DofolloClient, "getFixes" | "getSchema"> & Partial<Pick<DofolloClient, "confirmApplied">>;
   pageUrl?: string;
 }
 
+/** @deprecated Use RmrJsonLd({ path }). Missing pageUrl now safely emits nothing. */
 export async function DofolloSchema({
   client,
   pageUrl,
 }: DofolloSchemaProps): Promise<ReactElement | null> {
-  const schemaFixes = pageUrl
-    ? await client.getSchema(pageUrl)
-    : normalizeFixesShape((await client.getFixes())?.fixes ?? []).schema;
+  if (!pageUrl) return null;
+  try {
+  const schemaFixes = await client.getSchema(pageUrl);
 
   if (!schemaFixes.length) {
     return null;
   }
 
+  const markup = schemaFixes.map(fix => JSON.stringify(fix.schema_markup).replace(/</g, "\\u003c"));
+  void client.confirmApplied?.(schemaFixes);
   return (
     <>
       {schemaFixes.map((fix, index) => (
@@ -27,10 +29,11 @@ export async function DofolloSchema({
           key={`${fix.page_url}:${fix.published_at}:${index}`}
           type="application/ld+json"
           dangerouslySetInnerHTML={{
-            __html: JSON.stringify(fix.schema_markup),
+            __html: markup[index],
           }}
         />
       ))}
     </>
   );
+  } catch { return null; }
 }

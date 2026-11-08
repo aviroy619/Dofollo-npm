@@ -54,7 +54,24 @@ export interface BrokenLinkFix {
   published_at: string;
 }
 
+export interface ExternalLinkFix extends Fix {
+  page_url: string;
+  link_url: string;
+  action_type: string;
+}
+export interface MetadataFix extends Fix {
+  page_url: string;
+  new_description?: string;
+  new_canonical?: string;
+  robots?: import("next").Metadata["robots"];
+  openGraph?: import("next").Metadata["openGraph"];
+}
+/** @deprecated Use the data returned by getPageSeo(path). */
 export interface DofolloFixes {
+  external_links: ExternalLinkFix[];
+  meta_description?: MetadataFix[];
+  canonical?: MetadataFix[];
+  og?: MetadataFix[];
   schema: SchemaFix[];
   titles: TitleFix[];
   h1: H1Fix[];
@@ -63,11 +80,12 @@ export interface DofolloFixes {
   broken_links: BrokenLinkFix[];
 }
 
+/** @deprecated The client accepts either the API envelope or a bare payload. */
 export interface DofolloApiPayload {
   site_id: string;
   generated_at: string;
   fixes: DofolloFixes;
-  total: number;
+  total?: number;
 }
 
 export interface Fix {
@@ -75,19 +93,22 @@ export interface Fix {
   type: string;
 }
 
+/** @deprecated Use factory helpers instead of decoding API responses. */
 export interface DofolloApiResponse<T> {
   success: boolean;
   data?: T;
 }
 
-export type GenericFix = SchemaFix | TitleFix | H1Fix | LinkFix | AltTextFix | BrokenLinkFix;
+export type GenericFix = SchemaFix | TitleFix | H1Fix | LinkFix | AltTextFix | BrokenLinkFix | ExternalLinkFix | MetadataFix;
 
+/** @deprecated Use getPageSeo(path). */
 export interface DofolloSiteFixes {
   siteId: string;
   generatedAt: string;
   fixes: DofolloFixes;
 }
 
+/** @deprecated Use RankMeRabbitOptions. */
 export interface DofolloClientOptions {
   siteId: string;
   apiKey: string;
@@ -95,30 +116,37 @@ export interface DofolloClientOptions {
   cacheTtl?: number;
   fetcher?: typeof fetch;
   onUnauthorized?: () => void;
+  revalidate?: number;
+  debug?: boolean;
 }
 
+/** @deprecated v2 uses Next's tagged fetch cache. */
 export interface DofolloCacheEntry<T> {
   data: T;
   expires: number;
 }
 
+/** @deprecated Use the factory's applyContentFixes(path, html). */
 export interface ApplyContentFixOptions {
+  debug?: boolean;
   baseUrl?: string;
   onApplied?: (fixes: Fix[]) => void;
 }
 
-export interface DofolloMetadataResult {
-  title?: string;
-}
+/** @deprecated Use Next Metadata. */
+export type DofolloMetadataResult = import("next").Metadata;
 
+/** @deprecated Use redirectFor(path) or createRedirectMiddleware. */
 export interface DofolloRedirectMatch {
   destination: string;
   match: BrokenLinkFix;
   permanent: boolean;
 }
 
+/** @deprecated Use getPageSeo(path), which fails open with empty data. */
 export function createEmptyFixes(): DofolloFixes {
   return {
+    external_links: [],
     schema: [],
     titles: [],
     h1: [],
@@ -128,19 +156,28 @@ export function createEmptyFixes(): DofolloFixes {
   };
 }
 
+/** @deprecated The v2 client normalizes API responses automatically. */
 export function normalizeFixesShape(fixes?: Partial<DofolloFixes> | GenericFix[] | null): DofolloFixes {
   if (Array.isArray(fixes)) {
     return {
+      external_links: fixes.filter((f): f is ExternalLinkFix => f.type === "external_link"),
+      meta_description: fixes.filter((f): f is MetadataFix => f.type === "meta_description"),
+      canonical: fixes.filter((f): f is MetadataFix => f.type === "canonical"),
+      og: fixes.filter((f): f is MetadataFix => f.type === "og"),
       schema: fixes.filter((f): f is SchemaFix => f.type === "schema"),
       titles: fixes.filter((f): f is TitleFix => f.type === "title"),
       h1: fixes.filter((f): f is H1Fix => f.type === "h1"),
-      links: fixes.filter((f): f is LinkFix => f.type === "link"),
+      links: fixes.filter((f): f is LinkFix => f.type === "link" || f.type === "internal_link"),
       alt_text: fixes.filter((f): f is AltTextFix => f.type === "alt_text"),
       broken_links: fixes.filter((f): f is BrokenLinkFix => f.type === "broken_link"),
     };
   }
 
   return {
+    external_links: Array.isArray(fixes?.external_links) ? fixes.external_links : [],
+    meta_description: fixes?.meta_description ?? [],
+    canonical: fixes?.canonical ?? [],
+    og: fixes?.og ?? [],
     schema: Array.isArray(fixes?.schema) ? fixes.schema : [],
     titles: Array.isArray(fixes?.titles) ? fixes.titles : [],
     h1: Array.isArray(fixes?.h1) ? fixes.h1 : [],

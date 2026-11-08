@@ -1,2 +1,3 @@
 import 'next/server';
-export { i as DofolloRedirectMiddlewareOptions, k as createDofolloRedirectMiddleware, r as resolveDofolloRedirect } from './middleware-ZrwNkd30.js';
+export { i as DofolloRedirectMiddlewareOptions, k as createDofolloRedirectMiddleware, m as createRedirectMiddleware, r as resolveDofolloRedirect } from './middleware-BotpDpLo.js';
+import 'next';

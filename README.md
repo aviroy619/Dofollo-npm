@@ -1,244 +1,103 @@
-# `@dofollo/nextjs`
+# @rankmerabbit/next · 2.0.0
 
-Apply Dofollo SEO fixes to your Next.js site automatically. The package fetches published fixes from the Dofollo public API at request time on the server, caches them for 5 minutes by default, and lets you apply them in server components, metadata functions, and middleware without rebuilding your app.
-
-## Install
-
-```bash
-npm install @dofollo/nextjs
-```
-
-## Quick Start
-
-### 1. Configure a shared client
+Server-side SEO fixes for Next.js App Router, with Pages Router helpers and deprecated v1 exports. Requires Next.js 13+, React 18+, Node 18+. `htmlparser2` is the only direct runtime dependency; Next and React are peers.
 
 ```ts
-// lib/dofollo.ts
-import { DofolloClient } from "@dofollo/nextjs";
-
-const dofollo = new DofolloClient({
-  siteId: process.env.DOFOLLO_SITE_ID!,
-  apiKey: process.env.DOFOLLO_API_KEY!,
-});
-
-export default dofollo;
+// lib/rmr.ts — server code only
+import { createRankMeRabbit } from '@rankmerabbit/next';
+export const rmr = createRankMeRabbit();
 ```
 
-```env
-# .env.local
-DOFOLLO_SITE_ID=dofollo.ai
-DOFOLLO_API_KEY=dflo_abc123...
+Set `RMR_SITE_ID`, `RMR_API_KEY`, and `RMR_WEBHOOK_SECRET` on the server. The corresponding `DOFOLLO_*` variables remain fallbacks. Never use `NEXT_PUBLIC_*` for keys. Explicit options override environment values:
+
+```ts
+createRankMeRabbit({ siteId: 'your-site-id-or-domain', apiKey: 'your-site-key',
+  apiUrl: 'https://api.rankmerabbit.com', revalidate: 3600, debug: false });
 ```
 
-### 2. Use schema and metadata fixes
+The client sends `X-RankMeRabbit-API-Key`. API failures leave existing content and metadata intact. `debug: true` reports applied/skipped HTML fixes and API failures without printing credentials.
 
 ```tsx
 // app/about/page.tsx
-import { DofolloSchema, getDofolloMetadata } from "@dofollo/nextjs";
-import dofollo from "@/lib/dofollo";
+import { rmr } from '@/lib/rmr';
+export const generateMetadata = () => rmr.withSeo('/about', {
+  title: 'About us', description: 'Our story',
+  openGraph: { siteName: 'Example' },
+});
 
-const pageUrl = "https://dofollo.ai/about";
-
-export async function generateMetadata() {
-  return {
-    ...(await getDofolloMetadata({
-      client: dofollo,
-      pageUrl,
-      fallbackTitle: "About - Dofollo",
-    })),
-  };
-}
-
-export default async function AboutPage() {
-  return (
-    <>
-      <DofolloSchema client={dofollo} pageUrl={pageUrl} />
-      <h1>About Us</h1>
-      <p>...</p>
-    </>
-  );
+export default async function About() {
+  const seo = await rmr.getPageSeo('/about');
+  // Confirm only when this template actually emits the replacement.
+  if (seo.h1 && seo.h1Fix) rmr.confirm([seo.h1Fix]);
+  return <>
+    <h1>{seo.h1 ?? 'About us'}</h1>
+    <rmr.RmrJsonLd path="/about" />
+    <rmr.RmrImage path="/about" src="/team.jpg" alt="Our team" width={800} height={500} />
+  </>;
 }
 ```
 
-### 3. Apply content fixes to HTML
+Factory methods:
 
-```tsx
-import { applyContentFixes } from "@dofollo/nextjs";
-import dofollo from "@/lib/dofollo";
+| Method | Behavior |
+| --- | --- |
+| `getPageSeo(path)` | Reads `{h1, h1Fix, metadata, schemas, fixes}`; never confirms a read |
+| `withSeo(path, metadata)` | Merges title, description, canonical, robots, Open Graph; confirms supplied metadata fixes |
+| `RmrJsonLd({path})` | Emits only this page's escaped JSON-LD; requires a path |
+| `RmrLayoutJsonLd({resolvePath})` | Resolves a path supplied by your layout and emits that page's JSON-LD |
+| `applyContentFixes(path, html)` | Edits trusted CMS HTML and confirms only changed fixes |
+| `RmrImage({path, ...imageProps})` | Server wrapper around `next/image`, applying matching alt text |
+| `redirectFor(path)` | Reads the last in-process redirect snapshot; performs no I/O |
+| `confirm(fixes)` | Enqueues IDs actually used in custom templates; fire-and-forget |
+| `getServerSideSeo(path, metadata)` | Pages Router data helper; use with `PagesSeoHead` |
 
-export default async function BlogPost({ content }: { content: string }) {
-  const pageUrl = "https://dofollo.ai/blog/seo-tips";
-  const fixes = await dofollo.getFixesForPage(pageUrl);
-  const fixedContent = applyContentFixes(content, fixes, { baseUrl: pageUrl });
+Paths or absolute URLs are accepted. Matching forces HTTPS, lowercases the host, strips `www`, removes trailing slashes except root, hashes, `utm_*`, `gclid`, and `fbclid`. Meaningful queries and path case remain significant. Relative paths match the page portion of a site-scoped absolute URL.
 
-  return <div dangerouslySetInnerHTML={{ __html: fixedContent }} />;
-}
-```
+HTML fixes support H1 (matching old text, or a sole H1 fallback), alt text (including decoded `/_next/image?url=…` and filename fallback), broken links (replace/remove), internal links, and external links (remove/nofollow/dofollow). Internal links use contextual text in `p`/`li`, preserve inline markup, exclude `a`, headings, `code`, `pre`, `script`, `style`, and `button`, and insert at most once per target. HTML must already be trusted/sanitized by your application.
 
-## API
+`getFixes()` never confirms all site fixes. Renderer confirmations are deduplicated across client instances per site/API credential and process, and batched at 50 IDs or 10 seconds. They are best-effort telemetry; process termination/serverless suspension can interrupt delivery. Middleware never confirms fixes.
 
-### `DofolloClient`
+## Instant updates
 
 ```ts
-import { DofolloClient } from "@dofollo/nextjs";
-
-const dofollo = new DofolloClient({
-  siteId: "dofollo.ai",
-  apiKey: process.env.DOFOLLO_API_KEY!,
-  apiUrl: "https://api.dofollo.ai",
-  cacheTtl: 300,
-});
+// app/api/rmr/revalidate/route.ts
+import { createRevalidateRoute } from '@rankmerabbit/next';
+export const runtime = 'nodejs';
+export const POST = createRevalidateRoute();
 ```
 
-Available methods:
+Register your HTTPS URL through the existing `POST /api/public/v1/sites/:site_id/webhook`, using a site-key header and JSON `{ "webhook_url": "https://your-site/api/rmr/revalidate", "secret": "your-shared-secret-at-least-32-characters" }`. Set that same secret in `RMR_WEBHOOK_SECRET`.
 
-- `getFixes()` returns the full site payload with `siteId`, `generatedAt`, and `fixes`.
-- `getFixesForPage(pageUrl)` returns page-scoped fixes and falls back to empty arrays on error.
-- `getSchema(pageUrl)` returns schema fixes for a page.
-- `getTitle(pageUrl)` returns a single title fix or `null`.
-- `getH1(pageUrl)` returns a single H1 fix or `null`.
-- `getLinks(pageUrl)` returns internal link suggestions for a page.
-- `getAltText(pageUrl)` returns image alt text fixes for a page.
-- `getBrokenLinks(pageUrl)` returns broken link replacements for a page.
+The API posts `{paths: string[], version: string}` with `X-RMR-Signature: t=<unix-seconds>,v1=<hex>`, where the signature is HMAC-SHA256 of `<timestamp>.<exact raw body>`. The route verifies the signature with a five-minute tolerance, expires the `rmr-fixes` fetch tag, and revalidates each path. Retries are safe. Successful site mutations wake the backend observer immediately; a two-second scan catches async/legacy writes and missed signals, including reverted/deleted fixes. Delivery state and retries persist across restarts.
 
-The client keeps an in-memory cache per request URL and also sets `next: { revalidate: cacheTtl }` on fetch requests. New fixes appear within the cache window without a rebuild or redeploy.
+Fetches use `next: {tags: ['rmr-fixes'], revalidate}` without an independent TTL cache that could hide webhook invalidations. The connector sends one heartbeat per site/credential/process on its first read.
 
-### `DofolloSchema`
+## Middleware
 
-Use `DofolloSchema` in a server component to inject JSON-LD:
-
-```tsx
-// app/layout.tsx
-import { DofolloSchema } from "@dofollo/nextjs";
-import dofollo from "@/lib/dofollo";
-
-export default async function RootLayout({
-  children,
-}: {
-  children: React.ReactNode;
-}) {
-  return (
-    <html>
-      <body>
-        <DofolloSchema client={dofollo} />
-        {children}
-      </body>
-    </html>
-  );
-}
-```
-
-Pass `pageUrl` to inject schema for one page. Omit it to render every published schema entry for the site.
-
-### `getDofolloMetadata` and `DofolloHead`
-
-For the App Router, use `getDofolloMetadata()` inside `generateMetadata()`:
-
-```tsx
-import { getDofolloMetadata } from "@dofollo/nextjs";
-import dofollo from "@/lib/dofollo";
-
-export async function generateMetadata() {
-  return {
-    ...(await getDofolloMetadata({
-      client: dofollo,
-      pageUrl: "https://dofollo.ai/blog",
-      fallbackTitle: "Blog - Dofollo",
-    })),
-  };
-}
-```
-
-If you still want a title-tag component, `DofolloHead` renders a `<title>` element for `app/head.tsx` or Pages Router head usage.
-
-### `applyContentFixes`
-
-`applyContentFixes(html, fixes)` processes raw HTML and applies the fix types that can be handled safely on the server:
-
-- Replaces broken link URLs in `<a href="...">`
-- Updates matching `<h1>` content
-- Updates `<img alt="...">` attributes by image URL
-
-Internal link suggestions are exposed separately. The package does not auto-insert links into arbitrary HTML because placement is template-specific.
-
-```tsx
-import { applyContentFixes, getLinkSuggestions } from "@dofollo/nextjs";
-import dofollo from "@/lib/dofollo";
-
-export default async function BlogPost({ content }: { content: string }) {
-  const pageUrl = "https://dofollo.ai/blog/seo-tips";
-  const fixes = await dofollo.getFixesForPage(pageUrl);
-  const fixedContent = applyContentFixes(content, fixes, { baseUrl: pageUrl });
-  const linkSuggestions = getLinkSuggestions(fixes);
-
-  return (
-    <>
-      <div dangerouslySetInnerHTML={{ __html: fixedContent }} />
-      {linkSuggestions.map((link) => (
-        <p key={`${link.page_url}:${link.target_url}:${link.anchor_text}`}>
-          Suggested link: {link.anchor_text} -&gt; {link.target_url}
-        </p>
-      ))}
-    </>
-  );
-}
-```
-
-### `DofolloFixes`
-
-If your page content is already HTML, `DofolloFixes` can fetch the fixes and render the updated markup for you:
-
-```tsx
-import { DofolloFixes } from "@dofollo/nextjs";
-import dofollo from "@/lib/dofollo";
-
-export default async function Page() {
-  return (
-    <DofolloFixes
-      client={dofollo}
-      pageUrl="https://dofollo.ai/about"
-      html="<h1>About</h1><p>...</p>"
-      as="article"
-    />
-  );
-}
-```
-
-### Middleware helper
-
-Use `createDofolloRedirectMiddleware()` to redirect incoming requests that match published broken URLs:
+Use a cached redirect map maintained outside middleware (for example, a deployment snapshot or an edge configuration snapshot). A separate middleware runtime does not share the server's process cache. No backend fetch, heartbeat, or confirmation runs in middleware.
 
 ```ts
 // middleware.ts
-import { DofolloClient } from "@dofollo/nextjs";
-import { createDofolloRedirectMiddleware } from "@dofollo/nextjs/middleware";
-
-const dofollo = new DofolloClient({
-  siteId: process.env.DOFOLLO_SITE_ID!,
-  apiKey: process.env.DOFOLLO_API_KEY!,
-});
-
-export const middleware = createDofolloRedirectMiddleware(dofollo);
+import { createRedirectMiddleware } from '@rankmerabbit/next/middleware';
+const redirects = { '/old-page': '/new-page' }; // your cached map
+export default createRedirectMiddleware(redirects);
+export const config = {
+  matcher: ['/((?!api(?:/|$)|_next(?:/|$)|static(?:/|$)|.*\\.[^/]+$).*)'],
+};
 ```
 
-The middleware fetches site-wide broken link fixes, matches the incoming request URL against `broken_url`, and redirects to `new_url`.
+The matcher excludes API routes, Next assets, static directories, and files with extensions. Regenerate your cached map when fixes change. Redirects reject unsafe URLs and self-loops.
 
-## Behavior and Guarantees
+## Migrating from @dofollo/nextjs
 
-- Server-side only: keep `DofolloClient` in server components, route handlers, `generateMetadata`, `getServerSideProps`, or middleware.
-- Graceful fallback: API failures resolve to `null` or empty arrays and do not break rendering.
-- Zero client-side JS: the provided components render plain server HTML.
-- No rebuild for new fixes: published changes appear within the cache TTL without a redeploy.
+Change imports to `@rankmerabbit/next`, use the factory, and rename environment variables to `RMR_*` when convenient. `DOFOLLO_*` still works. All original runtime exports remain: `DofolloClient`, `DofolloFixes`, `DofolloHead`, `getDofolloHeadData`, `getDofolloMetadata`, `DofolloSchema`, `createDofolloRedirectMiddleware`, `resolveDofolloRedirect`, `createEmptyFixes`, `normalizeFixesShape`, `applyContentFixes`, `getLinkSuggestions`, `normalizeUrl`, and their types.
 
-## Build
+The deprecated alias source is in `compat/dofollo-nextjs`; it re-exports v2, including the middleware subpath. Publish it separately after the new package, then set the registry's deprecation message. No registry changes are made by this source patch.
 
-```bash
-npm run build
-```
+Behavior corrections: schema without `pageUrl` emits nothing; reads never confirm application; the legacy redirect middleware uses only an existing cached snapshot; internal link suggestions should be applied to HTML instead of displayed to visitors. Existing `DofolloClient({siteId, apiKey, cacheTtl})` options remain accepted. Replace retired `api.dofollo.ai` overrides with `https://api.rankmerabbit.com`.
 
-## Publish
+See [the integration guide](docs/nextjs-integration.md) for Payload Lexical, dynamic layouts and Pages Router.
 
-```bash
-npm login
-npm publish --access public
-```
+## Source verification
+
+Vitest specifications are in `tests/connector.test.ts`. This change was made without running installs, builds, tests, or formatters. The existing `dist/` artifacts and lockfile have not been regenerated; prepare and validate them before publishing either package. The Go models currently have no dedicated description/canonical/Open Graph fix records, so those metadata fields merge when present in a future response but are not invented from crawled page metadata.

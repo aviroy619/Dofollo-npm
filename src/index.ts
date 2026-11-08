@@ -8,6 +8,7 @@ export {
 export { DofolloSchema } from "./components/DofolloSchema";
 export {
   createDofolloRedirectMiddleware,
+  createRedirectMiddleware,
   resolveDofolloRedirect,
 } from "./middleware";
 export type { DofolloFixesProps } from "./components/DofolloFixes";
@@ -18,6 +19,9 @@ export type {
 export type { DofolloSchemaProps } from "./components/DofolloSchema";
 export type {
   AltTextFix,
+  ExternalLinkFix,
+  MetadataFix,
+  Fix,
   ApplyContentFixOptions,
   BrokenLinkFix,
   DofolloApiPayload,
@@ -37,3 +41,7 @@ export type {
 export type { DofolloRedirectMiddlewareOptions } from "./middleware";
 export { createEmptyFixes, normalizeFixesShape } from "./types";
 export { applyContentFixes, getLinkSuggestions, normalizeUrl } from "./utils";
+export { createRankMeRabbit, mergeMetadata } from "./rankmerabbit";
+export type { RankMeRabbitOptions } from "./rankmerabbit";
+export { createRevalidateRoute, verifyWebhookSignature } from "./revalidate";
+export { PagesSeoHead } from "./pages";

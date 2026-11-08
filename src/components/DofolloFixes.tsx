@@ -12,6 +12,7 @@ export interface DofolloFixesProps {
   baseUrl?: string;
 }
 
+/** @deprecated Use the factory's applyContentFixes(path, html). */
 export async function DofolloFixes({
   client,
   pageUrl,

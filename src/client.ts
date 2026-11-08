@@ -1,202 +1,108 @@
-import type {
-  AltTextFix,
-  BrokenLinkFix,
-  DofolloApiPayload,
-  DofolloApiResponse,
-  DofolloCacheEntry,
-  DofolloClientOptions,
-  DofolloFixes,
-  DofolloSiteFixes,
-  Fix,
-  GenericFix,
-  H1Fix,
-  LinkFix,
-  SchemaFix,
-  TitleFix,
-} from "./types";
-import { createEmptyFixes } from "./types";
+import type { DofolloClientOptions, DofolloFixes, DofolloSiteFixes, Fix, GenericFix } from "./types";
+import { createEmptyFixes, normalizeFixesShape } from "./types";
+import { urlsMatch } from "./normalise";
 
+type Queue = { pending: Map<string, Fix>; seen: Set<string>; timer?: ReturnType<typeof setTimeout>; flush?: () => Promise<void> };
+const processState = globalThis as typeof globalThis & { __rankMeRabbitNextV2?: { queues: Map<string, Queue>; heartbeats: Set<string> } };
+const shared = processState.__rankMeRabbitNextV2 ??= { queues: new Map(), heartbeats: new Set() };
+const { queues, heartbeats } = shared;
+/** @deprecated Prefer createRankMeRabbit(). Kept for v1 integrations. */
 export class DofolloClient {
   private readonly siteId: string;
   private readonly apiKey: string;
   private readonly apiUrl: string;
-  private readonly cacheTtl: number;
+  private readonly revalidate: number;
   private readonly fetcher: typeof fetch;
+  private readonly debug: boolean;
   private readonly onUnauthorized?: () => void;
-  private readonly cache = new Map<string, DofolloCacheEntry<DofolloSiteFixes>>();
-
+  private latest: DofolloSiteFixes | null = null;
   constructor(options: DofolloClientOptions) {
-    this.siteId = options.siteId;
-    this.apiKey = options.apiKey;
-    this.apiUrl = normalizeApiUrl(options.apiUrl ?? "https://api.dofollo.ai");
-    this.cacheTtl = options.cacheTtl !== undefined ? options.cacheTtl : 300;
+    this.siteId = options.siteId || process.env.RMR_SITE_ID || process.env.DOFOLLO_SITE_ID || "";
+    this.apiKey = options.apiKey || process.env.RMR_API_KEY || process.env.DOFOLLO_API_KEY || "";
+    this.apiUrl = (options.apiUrl ?? "https://api.rankmerabbit.com").replace(/\/$/, "");
+    this.revalidate = options.revalidate ?? options.cacheTtl ?? 3600;
     this.fetcher = options.fetcher ?? fetch;
+    this.debug = options.debug ?? false;
     this.onUnauthorized = options.onUnauthorized;
   }
-
+  private endpoint(suffix: string) { return `${this.apiUrl}/api/public/v1/sites/${encodeURIComponent(this.siteId)}${suffix}`; }
+  private log(reason: string, error?: unknown) { if (this.debug) console.debug("[RMR]", reason, error ?? ""); }
+  private async heartbeat() {
+    const key = this.endpoint("") + this.apiKey;
+    if (heartbeats.has(key)) return;
+    heartbeats.add(key);
+    try { await this.fetcher(this.endpoint("/connector/heartbeat"), { method: "POST", headers: { "X-RankMeRabbit-API-Key": this.apiKey, "Content-Type": "application/json" }, body: JSON.stringify({ package: "@rankmerabbit/next", version: "2.0.0", framework: "nextjs" }), cache: "no-store" }); }
+    catch (error) { this.log("heartbeat failed", error); }
+  }
   async getFixes(): Promise<DofolloSiteFixes | null> {
-    const siteFixes = await this.fetchFixes();
-
-    if (siteFixes) {
-      void this.confirmApplied(this.flattenFixes(siteFixes.fixes));
-    }
-
-    return siteFixes;
-  }
-
-  async getFixesForPage(pageUrl: string): Promise<DofolloFixes> {
-    const allFixes = await this.getFixes();
-
-    if (!allFixes) {
-      return createEmptyFixes();
-    }
-
-    const fixes = allFixes.fixes;
-    const filtered: DofolloFixes = {
-      h1: fixes.h1.filter((f) => f.page_url === pageUrl),
-      titles: fixes.titles.filter((f) => f.page_url === pageUrl),
-      alt_text: fixes.alt_text.filter((f) => f.page_url === pageUrl),
-      links: fixes.links.filter((f) => f.page_url === pageUrl),
-      broken_links: fixes.broken_links.filter((f) => f.page_url === pageUrl),
-      schema: fixes.schema.filter((f) => f.page_url === pageUrl),
-    };
-
-    const flattened = this.flattenFixes(filtered);
-
-    if (flattened.length > 0) {
-      void this.confirmApplied(flattened);
-    }
-
-    return filtered;
-  }
-
-  async getSchema(pageUrl: string): Promise<SchemaFix[]> {
-    return (await this.getFixesForPage(pageUrl)).schema;
-  }
-
-  async getTitle(pageUrl: string): Promise<TitleFix | null> {
-    return (await this.getFixesForPage(pageUrl)).titles[0] ?? null;
-  }
-
-  async getH1(pageUrl: string): Promise<H1Fix | null> {
-    return (await this.getFixesForPage(pageUrl)).h1[0] ?? null;
-  }
-
-  async getLinks(pageUrl: string): Promise<LinkFix[]> {
-    return (await this.getFixesForPage(pageUrl)).links;
-  }
-
-  async getAltText(pageUrl: string): Promise<AltTextFix[]> {
-    return (await this.getFixesForPage(pageUrl)).alt_text;
-  }
-
-  async getBrokenLinks(pageUrl: string): Promise<BrokenLinkFix[]> {
-    return (await this.getFixesForPage(pageUrl)).broken_links;
-  }
-
-  private async fetchFixes(pageUrl?: string): Promise<DofolloSiteFixes | null> {
-    const endpoint = this.buildEndpoint(pageUrl);
-    const cached = this.cache.get(endpoint);
-
-    if (cached && Date.now() < cached.expires) {
-      return cached.data;
-    }
-
+    if (!this.siteId || !this.apiKey) { this.log("missing site ID or API key"); return null; }
+    void this.heartbeat();
     try {
-      const response = await this.fetcher(endpoint, {
-        headers: {
-          "X-Dofollo-API-Key": this.apiKey,
-        },
-        next: {
-          revalidate: this.cacheTtl,
-        },
-      } as RequestInit & { next?: { revalidate: number } });
-
-      if (!response.ok) {
-        if (response.status === 401) {
-          this.onUnauthorized?.();
-        }
-        return null;
-      }
-
-      const payload = (await response.json()) as DofolloApiResponse<DofolloApiPayload>;
-
-      if (!payload.success || !payload.data) {
-        return null;
-      }
-
-      const normalized: DofolloSiteFixes = {
-        siteId: payload.data.site_id,
-        generatedAt: payload.data.generated_at,
-        fixes: payload.data.fixes,
-      };
-
-      this.cache.set(endpoint, {
-        data: normalized,
-        expires: Date.now() + this.cacheTtl * 1000,
-      });
-
-      return normalized;
-    } catch {
-      return null;
-    }
+      const response = await this.fetcher(this.endpoint("/fixes"), {
+        headers: { "X-RankMeRabbit-API-Key": this.apiKey },
+        next: { tags: ["rmr-fixes"], revalidate: this.revalidate },
+      } as RequestInit & { next: { tags: string[]; revalidate: number } });
+      if (!response.ok) { if (response.status === 401) this.onUnauthorized?.(); this.log(`fix read returned ${response.status}`); return null; }
+      const raw = await response.json();
+      const payload = raw.data ?? raw;
+      if (!payload.fixes || raw.success === false) { this.log("invalid fixes payload"); return null; }
+      const fixes = normalizeFixesShape(payload.fixes);
+      const types: Record<string, string> = { titles: "title", h1: "h1", schema: "schema", links: "internal_link", alt_text: "alt_text", broken_links: "broken_link", external_links: "external_link" };
+      for (const [bucket, entries] of Object.entries(fixes)) for (const fix of entries ?? []) fix.type ||= types[bucket] ?? bucket;
+      this.latest = { siteId: payload.site_id, generatedAt: payload.generated_at, fixes };
+      return this.latest;
+    } catch (error) { this.log("fix read failed", error); return null; }
   }
-
+  /** Cache-only: middleware never fetches or confirms. */
+  getCachedFixes(): DofolloSiteFixes | null { return this.latest; }
+  async getFixesForPage(path: string): Promise<DofolloFixes> {
+    if (!path?.trim()) return createEmptyFixes();
+    const all = await this.getFixes();
+    if (!all) return createEmptyFixes();
+    const buckets: [string, GenericFix[] | undefined][] = Object.entries(all.fixes);
+    return Object.fromEntries(buckets.map(([key, fixes]) => [key, (fixes ?? []).filter(f => {
+      const match = urlsMatch(f.page_url, path);
+      if (!match && this.debug) console.debug("[RMR] skipped", f.type, f.id, "page URL does not match requested path");
+      return match;
+    })])) as unknown as DofolloFixes;
+  }
+  async getSchema(path: string) { return (await this.getFixesForPage(path)).schema; }
+  async getTitle(path: string) { return (await this.getFixesForPage(path)).titles[0] ?? null; }
+  async getH1(path: string) { return (await this.getFixesForPage(path)).h1[0] ?? null; }
+  async getLinks(path: string) { return (await this.getFixesForPage(path)).links; }
+  async getAltText(path: string) { return (await this.getFixesForPage(path)).alt_text; }
+  async getBrokenLinks(path: string) { return (await this.getFixesForPage(path)).broken_links; }
+  /** Enqueue only fixes actually emitted by a renderer. Never call from middleware. */
   async confirmApplied(fixes: Fix[]): Promise<void> {
-    if (!fixes.length) return;
-
-    try {
-      const response = await this.fetcher(
-        `${this.apiUrl}/api/public/v1/sites/${encodeURIComponent(this.siteId)}/fixes/applied`,
-        {
-          method: "POST",
-          headers: {
-            "X-Dofollo-API-Key": this.apiKey,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            fixes: fixes.map((f) => ({ id: f.id, type: f.type })),
-          }),
-        },
-      );
-
-      if (response.status === 401) {
-        this.onUnauthorized?.();
-      }
-    } catch {
-      // Never throw — confirmation failure must not break rendering
+    const key = this.endpoint("/fixes/applied") + this.apiKey;
+    let queue = queues.get(key);
+    if (!queue) { queue = { pending: new Map(), seen: new Set() }; queues.set(key, queue); }
+    const q = queue;
+    for (const fix of fixes) {
+      if (!fix.id || !fix.type) { this.log("confirmation skipped: missing fix identity"); continue; }
+      const type = fix.type === "link" ? "internal_link" : fix.type;
+      const id = `${type}:${fix.id}`;
+      if (!q.seen.has(id)) { q.seen.add(id); q.pending.set(id, { id: fix.id, type }); }
     }
+    const schedule = () => {
+      if (!q.timer) { q.timer = setTimeout(() => { void q.flush?.(); }, 10000); (q.timer as unknown as { unref?: () => void }).unref?.(); }
+    };
+    q.flush = async () => {
+      if (q.timer) clearTimeout(q.timer);
+      q.timer = undefined;
+      const batch = [...q.pending.entries()].slice(0, 50);
+      batch.forEach(([id]) => q.pending.delete(id));
+      if (!batch.length) return;
+      try {
+        const result = await this.fetcher(this.endpoint("/fixes/applied"), { method: "POST", headers: { "X-RankMeRabbit-API-Key": this.apiKey, "Content-Type": "application/json" }, body: JSON.stringify({ fixes: batch.map(([, fix]) => fix) }), cache: "no-store" });
+        if (!result.ok) { batch.forEach(([id]) => q.seen.delete(id)); if (result.status === 401) this.onUnauthorized?.(); this.log(`confirmation returned ${result.status}`); }
+        else {
+          const resultBody = await result.json().catch(() => null);
+          for (const failure of resultBody?.failures ?? []) { q.seen.delete(`${failure.type}:${failure.id}`); this.log(`confirmation rejected: ${failure.reason ?? "unknown reason"}`); }
+        }
+      } catch (error) { batch.forEach(([id]) => q.seen.delete(id)); this.log("confirmation failed", error); }
+      if (q.pending.size) schedule();
+    };
+    if (q.pending.size >= 50) void q.flush(); else if (q.pending.size) schedule();
   }
-
-  private flattenFixes(fixes: DofolloFixes | GenericFix[]): Fix[] {
-    if (Array.isArray(fixes)) {
-      return fixes.map((f) => ({ id: f.id, type: f.type }));
-    }
-
-    return [
-      ...fixes.schema,
-      ...fixes.titles,
-      ...fixes.h1,
-      ...fixes.links,
-      ...fixes.alt_text,
-      ...fixes.broken_links,
-    ].map((f) => ({ id: f.id, type: f.type }));
-  }
-
-  private buildEndpoint(pageUrl?: string): string {
-    const url = new URL(
-      `/api/public/v1/sites/${encodeURIComponent(this.siteId)}/fixes`,
-      this.apiUrl,
-    );
-
-    if (pageUrl) {
-      url.searchParams.set("page_url", pageUrl);
-    }
-
-    return url.toString();
-  }
-}
-
-function normalizeApiUrl(apiUrl: string): string {
-  return apiUrl.replace(/\/$/, "");
 }
