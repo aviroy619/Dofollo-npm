@@ -25,11 +25,12 @@
   },
   "files": [
     "dist",
-    "README.md",
-    "docs"
+    "README.md"
   ],
   "sideEffects": false,
-  "dependencies": { "htmlparser2": "^10.0.0" },
+  "dependencies": {
+    "htmlparser2": "^10.0.0"
+  },
   "engines": {
     "node": ">=18.0.0"
   },
